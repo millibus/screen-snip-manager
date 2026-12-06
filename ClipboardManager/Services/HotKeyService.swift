@@ -6,7 +6,7 @@ import Foundation
 final class HotKeyService {
     private var eventHandler: EventHandlerRef?
     private var hotKeyRef: EventHotKeyRef?
-    private let signature: OSType = 0x434C_4D47 // "CLMG"
+    private let signature: OSType = 0x434C_4D47
     private let id: UInt32 = 1
     var onHotKey: (() -> Void)?
 

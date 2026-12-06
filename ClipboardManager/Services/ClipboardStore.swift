@@ -64,7 +64,6 @@ final class ClipboardStore {
         let maxHistory = UserDefaults.standard.object(forKey: UserDefaultsKeys.maxHistory) as? Int ?? UserDefaultsKeys.maxHistoryDefault
         do {
             try db.write { db in
-                // Deduplicate: if hash exists, refresh created_at, expires_at, and is_sensitive so re-copying does not leave stale expiry.
                 let existing = try Int64.fetchOne(db, sql: "SELECT id FROM clipboard_entries WHERE hash = ?", arguments: [hash])
                 if let id = existing {
                     let now = Date().timeIntervalSince1970
@@ -150,7 +149,7 @@ final class ClipboardStore {
                         id: row["id"] ?? 0,
                         contentType: ContentType(rawValue: row["content_type"] ?? "text") ?? .text,
                         textContent: row["text_content"],
-                        imageData: nil, // Omit image data
+                        imageData: nil,
                         hash: row["hash"] ?? "",
                         createdAt: Date(timeIntervalSince1970: row["created_at"] ?? 0),
                         expiresAt: expiresAtRaw.map { Date(timeIntervalSince1970: $0) },

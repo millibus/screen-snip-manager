@@ -15,13 +15,10 @@ final class SensitiveDataDetector {
         let t = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard t.count >= minLength else { return false }
 
-        // Exclude content that looks like URLs, JSON, or code (common clipboard content).
         if looksLikeNormalClipboardContent(t) { return false }
 
-        // Known token / secret prefixes and formats.
         if matchesKnownPatterns(t) { return true }
 
-        // Single-line token-like string: no spaces/newlines, mixed chars, 32+ length.
         let hasLetter = t.contains { $0.isLetter }
         let hasDigit = t.contains { $0.isNumber }
         let hasSymbol = t.contains { !$0.isLetter && !$0.isNumber && !$0.isWhitespace }
@@ -42,15 +39,11 @@ final class SensitiveDataDetector {
     }
 
     private func matchesKnownPatterns(_ text: String) -> Bool {
-        // bcrypt hash
         if text.hasPrefix("$2") && text.count >= 50 { return true }
-        // JWT (base64 header); do not match arbitrary JSON.
         if text.hasPrefix("eyJ") { return true }
-        // Modern API tokens
         if text.hasPrefix("ghp_") || text.hasPrefix("gho_") { return true }
         if text.hasPrefix("xoxb-") || text.hasPrefix("xoxp-") { return true }
         if text.hasPrefix("AKIA") && text.count == 20 { return true }
-        // Long hex token
         if text.count >= 32, text.allSatisfy({ $0.isHexDigit || $0.isWhitespace }) { return true }
         return false
     }
