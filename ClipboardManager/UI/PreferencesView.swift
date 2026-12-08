@@ -89,17 +89,29 @@ struct PreferencesView: View {
     private func startRecordingHotkey() {
         isRecordingHotkey = true
         localMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
-            let mods = Int(event.modifierFlags.carbonFlags)
-            let code = UInt32(event.keyCode)
-            
+            let keyCode = event.keyCode
+            let flags = event.modifierFlags
             DispatchQueue.main.async {
-                UserDefaults.standard.set(mods, forKey: UserDefaultsKeys.hotkeyModifiers)
-                UserDefaults.standard.set(Int(code), forKey: UserDefaultsKeys.hotkeyKeyCode)
-                NotificationCenter.default.post(name: .hotkeyDidChange, object: nil)
-                NotificationCenter.default.post(name: .hotkeyRecordingEnded, object: nil)
+                guard isRecordingHotkey else { return }
+                Self.handleHotkeyRecording(keyCode: keyCode, flags: flags)
             }
             return nil
         }
+    }
+
+    static func handleHotkeyRecording(keyCode: UInt16, flags: NSEvent.ModifierFlags,
+                                      defaults: UserDefaults = .standard,
+                                      notifications: NotificationCenter = .default) {
+        if keyCode == UInt16(kVK_Escape) {
+            notifications.post(name: .hotkeyRecordingEnded, object: nil)
+            return
+        }
+        guard !flags.intersection([.command, .option, .control]).isEmpty else { return }
+
+        defaults.set(Int(flags.carbonFlags), forKey: UserDefaultsKeys.hotkeyModifiers)
+        defaults.set(Int(keyCode), forKey: UserDefaultsKeys.hotkeyKeyCode)
+        notifications.post(name: .hotkeyDidChange, object: nil)
+        notifications.post(name: .hotkeyRecordingEnded, object: nil)
     }
 
     private func stopRecordingHotkey() {
@@ -123,7 +135,6 @@ extension NSEvent.ModifierFlags {
         if contains(.shift) { flags |= UInt32(shiftKey) }
         if contains(.option) { flags |= UInt32(optionKey) }
         if contains(.control) { flags |= UInt32(controlKey) }
-        if contains(.capsLock) { flags |= UInt32(alphaLock) }
         return flags
     }
 }

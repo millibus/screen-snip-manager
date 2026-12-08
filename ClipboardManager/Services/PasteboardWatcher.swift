@@ -6,9 +6,24 @@ final class PasteboardWatcher {
     private var timer: Timer?
     private var lastChangeCount: Int
     private let interval: TimeInterval = 0.5
+    private static let privateTypes: Set<NSPasteboard.PasteboardType> = [
+        NSPasteboard.PasteboardType("org.nspasteboard.ConcealedType"),
+        NSPasteboard.PasteboardType("org.nspasteboard.TransientType"),
+    ]
+    private let pasteboard: NSPasteboard
+    private let store: ClipboardStore
+    private let workQueue: DispatchQueue
 
-    init() {
-        lastChangeCount = NSPasteboard.general.changeCount
+    init(pasteboard: NSPasteboard = .general, store: ClipboardStore = .shared,
+         workQueue: DispatchQueue = DispatchQueue(label: "ClipboardManager.PasteboardWatcher", qos: .utility)) {
+        self.pasteboard = pasteboard
+        self.store = store
+        self.workQueue = workQueue
+        lastChangeCount = pasteboard.changeCount
+    }
+
+    func start() {
+        guard timer == nil else { return }
         timer = Timer(timeInterval: interval, repeats: true) { [weak self] _ in
             self?.checkPasteboard()
         }
@@ -21,16 +36,19 @@ final class PasteboardWatcher {
         timer?.invalidate()
     }
 
-    private func checkPasteboard() {
-        let current = NSPasteboard.general.changeCount
+    func checkPasteboard() {
+        let current = pasteboard.changeCount
         guard current != lastChangeCount else { return }
+        lastChangeCount = current
+        if let types = pasteboard.types, !Self.privateTypes.isDisjoint(with: types) { return }
 
-        let string = NSPasteboard.general.string(forType: .string)
-        let pasteboard = NSPasteboard.general
+        let string = pasteboard.string(forType: .string)
         let pngData = pasteboard.data(forType: .png)
         let tiffData = pasteboard.data(forType: .tiff)
+        // Discard the snapshot if a new copy arrived while reading its types or data.
+        guard pasteboard.changeCount == current else { return }
 
-        DispatchQueue.global(qos: .utility).async { [weak self] in
+        workQueue.async { [weak self] in
             guard let self = self else { return }
 
             if let string = string {
@@ -41,10 +59,10 @@ final class PasteboardWatcher {
                 if SensitiveDataDetector.shared.isSensitive(string) {
                     if storeSensitive {
                         let expiresAt = Date().addingTimeInterval(TimeInterval(expirySecs))
-                        ClipboardStore.shared.insertEntry(contentType: .text, textContent: string, imageData: nil, hash: hash, expiresAt: expiresAt, isSensitive: true)
+                        self.store.insertEntry(contentType: .text, textContent: string, imageData: nil, hash: hash, expiresAt: expiresAt, isSensitive: true)
                     }
                 } else {
-                    ClipboardStore.shared.insertEntry(contentType: .text, textContent: string, imageData: nil, hash: hash)
+                    self.store.insertEntry(contentType: .text, textContent: string, imageData: nil, hash: hash)
                 }
             } else {
                 var imageData: Data? = pngData
@@ -55,12 +73,8 @@ final class PasteboardWatcher {
                 
                 if let data = imageData {
                     let hash = Self.sha256(data)
-                    ClipboardStore.shared.insertEntry(contentType: .image, textContent: "Image", imageData: data, hash: hash)
+                    self.store.insertEntry(contentType: .image, textContent: "Image", imageData: data, hash: hash)
                 }
-            }
-
-            DispatchQueue.main.async {
-                self.lastChangeCount = current
             }
         }
     }

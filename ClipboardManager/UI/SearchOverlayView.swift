@@ -27,9 +27,33 @@ private func tagsList(from tagsString: String?) -> [String] {
 }
 
 struct SearchOverlayView: View {
+    struct Results {
+        private(set) var query = ""
+        private(set) var entries: [ClipboardEntry] = []
+        var selectedId: Int64?
+
+        mutating func refresh(from candidates: [ClipboardEntry], query: String) {
+            entries = SearchOverlayView.matchingEntries(in: candidates, query: query)
+            if self.query != query || !entries.contains(where: { $0.id == selectedId }) {
+                selectedId = entries.first?.id
+            }
+            self.query = query
+        }
+
+        mutating func moveSelection(by delta: Int) {
+            guard let index = entries.firstIndex(where: { $0.id == selectedId }) else {
+                selectedId = entries.first?.id
+                return
+            }
+            let nextIndex = index + delta
+            if entries.indices.contains(nextIndex) {
+                selectedId = entries[nextIndex].id
+            }
+        }
+    }
+
     @State private var query = ""
-    @State private var entries: [ClipboardEntry] = []
-    @State private var selectedId: Int64?
+    @State private var results = Results()
     @State private var entryToTag: ClipboardEntry?
     @State private var newTagText = ""
     @State private var imageCache: [Int64: NSImage] = [:]
@@ -59,6 +83,7 @@ struct SearchOverlayView: View {
                     .onChange(of: query) { _, newValue in
                         debouncedRefresh(query: newValue)
                     }
+                    .onSubmit(selectCurrentEntry)
                     .onKeyPress(.downArrow) {
                         listFocused = true
                         return .handled
@@ -69,7 +94,7 @@ struct SearchOverlayView: View {
 
             Divider()
 
-            List(entries, selection: $selectedId) { entry in
+            List(results.entries, selection: $results.selectedId) { entry in
                 HStack(alignment: .top, spacing: 8) {
                     Button {
                         ClipboardStore.shared.setPinned(entryId: entry.id, pinned: !entry.isPinned)
@@ -133,7 +158,7 @@ struct SearchOverlayView: View {
                     }
                     .contentShape(Rectangle())
                     .onTapGesture(count: 1) {
-                        selectedId = entry.id
+                        results.selectedId = entry.id
                         var selectedEntry = entry
                         if selectedEntry.contentType == .image && selectedEntry.imageData == nil {
                             selectedEntry.imageData = ClipboardStore.shared.fetchImageData(for: selectedEntry.id)
@@ -152,21 +177,15 @@ struct SearchOverlayView: View {
             .focusable()
             .focused($listFocused)
             .onKeyPress(.downArrow) {
-                moveSelection(by: 1)
+                results.moveSelection(by: 1)
                 return .handled
             }
             .onKeyPress(.upArrow) {
-                moveSelection(by: -1)
+                results.moveSelection(by: -1)
                 return .handled
             }
             .onKeyPress(.return) {
-                if var entry = entries.first(where: { $0.id == selectedId }) {
-                    if entry.contentType == .image && entry.imageData == nil {
-                        entry.imageData = ClipboardStore.shared.fetchImageData(for: entry.id)
-                    }
-                    onSelect?(entry)
-                    onDismiss?()
-                }
+                selectCurrentEntry()
                 return .handled
             }
             .onAppear {
@@ -204,40 +223,43 @@ struct SearchOverlayView: View {
         debounceTask?.cancel()
         debounceTask = Task { @MainActor in
             try? await Task.sleep(nanoseconds: debounceNs)
-            guard !Task.isCancelled else { return }
-            if query == currentQuery {
-                refreshEntries()
+            guard !Task.isCancelled, query == currentQuery, results.query != currentQuery else { return }
+            refreshEntries()
+        }
+    }
+
+    static func matchingEntries(in entries: [ClipboardEntry], query: String) -> [ClipboardEntry] {
+        let (tagFilter, searchQuery) = parseTagFilter(query)
+        var candidates = entries
+        if let tag = tagFilter, !tag.isEmpty {
+            candidates = candidates.filter { tagsList(from: $0.tags).contains(tag) }
+        }
+        guard !searchQuery.isEmpty else {
+            return candidates.sorted { first, second in
+                if first.isPinned != second.isPinned { return first.isPinned }
+                return first.createdAt > second.createdAt
             }
         }
+        let ranked = FuzzySearchService.shared.search(candidates, query: searchQuery)
+        return ranked.filter(\.isPinned) + ranked.filter { !$0.isPinned }
     }
 
     private func refreshEntries() {
-        let maxHistory = UserDefaults.standard.object(forKey: UserDefaultsKeys.maxHistory) as? Int ?? UserDefaultsKeys.maxHistoryDefault
-        var all = ClipboardStore.shared.fetchEntriesWithoutImageData(limit: maxHistory)
-        let (tagFilter, searchQuery) = parseTagFilter(query)
-        if let tag = tagFilter, !tag.isEmpty {
-            all = all.filter { tagsList(from: $0.tags).contains(tag) }
-        }
-        var result = FuzzySearchService.shared.search(all, query: searchQuery)
-        result.sort { e1, e2 in
-            if e1.isPinned != e2.isPinned { return e1.isPinned }
-            return e1.createdAt > e2.createdAt
-        }
-        entries = result
-        if let first = entries.first, selectedId == nil || !entries.contains(where: { $0.id == selectedId }) {
-            selectedId = first.id
-        }
+        results.refresh(from: ClipboardStore.shared.fetchOverlayEntries(), query: query)
     }
 
-    private func moveSelection(by delta: Int) {
-        guard let idx = entries.firstIndex(where: { $0.id == selectedId }) else {
-            if let first = entries.first { selectedId = first.id }
+    private func selectCurrentEntry() {
+        if results.query != query {
+            refreshEntries()
+        }
+        guard var entry = results.entries.first(where: { $0.id == results.selectedId }) else {
             return
         }
-        let newIdx = idx + delta
-        if newIdx >= 0, newIdx < entries.count {
-            selectedId = entries[newIdx].id
+        if entry.contentType == .image && entry.imageData == nil {
+            entry.imageData = ClipboardStore.shared.fetchImageData(for: entry.id)
         }
+        onSelect?(entry)
+        onDismiss?()
     }
 
     private func openImagePreview(_ entry: ClipboardEntry) {
