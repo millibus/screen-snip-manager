@@ -5,6 +5,11 @@ final class ClipboardStore {
     private var dbQueue: DatabaseQueue?
     private let defaults: UserDefaults
 
+    private var maxHistory: Int {
+        let configuredLimit = defaults.object(forKey: UserDefaultsKeys.maxHistory) as? Int
+        return max(1, configuredLimit ?? UserDefaultsKeys.maxHistoryDefault)
+    }
+
     static let shared = ClipboardStore()
 
     private init() {
@@ -64,7 +69,6 @@ final class ClipboardStore {
 
     func insertEntry(contentType: ContentType, textContent: String?, imageData: Data?, hash: String, expiresAt: Date? = nil, isSensitive: Bool = false) {
         guard let db = dbQueue else { return }
-        let maxHistory = defaults.object(forKey: UserDefaultsKeys.maxHistory) as? Int ?? UserDefaultsKeys.maxHistoryDefault
         do {
             try db.write { db in
                 // Refresh recency and any new expiry without downgrading the stored sensitivity.
@@ -86,7 +90,7 @@ final class ClipboardStore {
                     INSERT INTO clipboard_entries (content_type, text_content, image_data, hash, created_at, expires_at, is_pinned, is_sensitive)
                     VALUES (?, ?, ?, ?, ?, ?, 0, ?)
                     """, arguments: [contentType.rawValue, textContent, imageData, hash, Date().timeIntervalSince1970, exp, isSensitive ? 1 : 0])
-                try trimToMaxEntries(db: db, maxHistory: max(1, maxHistory))
+                try trimToMaxEntries(db: db, maxHistory: maxHistory)
             }
         } catch {
             print("insertEntry error: \(error)")
@@ -139,8 +143,8 @@ final class ClipboardStore {
         }
     }
 
-    /// Pass nil to fetch all retained entries, including pins outside the history limit.
-    func fetchEntriesWithoutImageData(limit: Int? = 100) -> [ClipboardEntry] {
+    /// Fetches active pins and the newest unpinned entries under the current history limit, without image data.
+    func fetchOverlayEntries() -> [ClipboardEntry] {
         guard let db = dbQueue else { return [] }
         let now = Date().timeIntervalSince1970
         do {
@@ -149,9 +153,14 @@ final class ClipboardStore {
                     SELECT id, content_type, text_content, hash, created_at, expires_at, is_pinned, is_sensitive, tags
                     FROM clipboard_entries
                     WHERE (expires_at IS NULL OR expires_at > ?)
+                      AND (is_pinned = 1 OR id IN (
+                        SELECT id FROM clipboard_entries
+                        WHERE is_pinned IS NOT 1 AND (expires_at IS NULL OR expires_at > ?)
+                        ORDER BY created_at DESC
+                        LIMIT ?
+                      ))
                     ORDER BY is_pinned DESC, created_at DESC
-                    LIMIT ?
-                    """, arguments: [now, limit ?? -1])
+                    """, arguments: [now, now, maxHistory])
                 return rows.map { row in
                     let expiresAtRaw: Double? = row["expires_at"]
                     return ClipboardEntry(
@@ -169,7 +178,7 @@ final class ClipboardStore {
                 }
             }
         } catch {
-            print("fetchEntriesWithoutImageData error: \(error)")
+            print("fetchOverlayEntries error: \(error)")
             return []
         }
     }

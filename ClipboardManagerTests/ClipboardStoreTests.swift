@@ -95,8 +95,32 @@ final class ClipboardStoreTests: XCTestCase {
             store.insertEntry(contentType: .text, textContent: hash, imageData: nil, hash: hash)
         }
 
-        let hashes = Set(store.fetchEntriesWithoutImageData(limit: nil).map(\.hash))
+        let hashes = Set(store.fetchEntries().map(\.hash))
         XCTAssertEqual(hashes, ["pin-a", "pin-b", "new-unpinned"])
+    }
+
+    func testOverlayFetchAppliesLowerHistoryLimitWithoutConsumingPinSlots() throws {
+        defaults.set(3, forKey: UserDefaultsKeys.maxHistory)
+        for hash in ["pin-a", "pin-b"] {
+            store.insertEntry(contentType: .text, textContent: hash, imageData: nil, hash: hash)
+            let entry = try XCTUnwrap(store.fetchEntries().first { $0.hash == hash })
+            store.setPinned(entryId: entry.id, pinned: true)
+        }
+        for hash in ["old-unpinned", "new-unpinned"] {
+            store.insertEntry(contentType: .text, textContent: hash, imageData: nil, hash: hash)
+        }
+        store.insertEntry(contentType: .text, textContent: "expired", imageData: nil, hash: "expired",
+                          expiresAt: Date().addingTimeInterval(-60))
+
+        XCTAssertEqual(store.fetchOverlayEntries().filter { !$0.isPinned }.map(\.hash), ["new-unpinned", "old-unpinned"])
+
+        for limit in [1, 0] {
+            defaults.set(limit, forKey: UserDefaultsKeys.maxHistory)
+            let entries = store.fetchOverlayEntries()
+            XCTAssertEqual(Set(entries.filter(\.isPinned).map(\.hash)), ["pin-a", "pin-b"])
+            XCTAssertEqual(entries.filter { !$0.isPinned }.map(\.hash), ["new-unpinned"])
+        }
+        XCTAssertEqual(store.fetchEntries().count, 4)
     }
 
     func testNonpositiveHistoryLimitKeepsNewestUnpinnedEntry() {

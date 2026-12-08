@@ -23,6 +23,30 @@ final class FuzzySearchServiceTests: XCTestCase {
         XCTAssertEqual(FuzzySearchService.shared.search([entry], query: "needle").map(\.id), [1])
     }
 
+    func testOverlaySelectsBestMatchWhenQueryChangesAndKeepsManualSelectionOnRefresh() {
+        var strongerMatch = makeTextEntry(id: 1, text: "abc")
+        strongerMatch.createdAt = Date(timeIntervalSince1970: 1)
+        var weakerMatch = makeTextEntry(id: 2, text: "a..b..c")
+        weakerMatch.createdAt = Date(timeIntervalSince1970: 2)
+        let candidates = [weakerMatch, strongerMatch]
+        var results = SearchOverlayView.Results()
+
+        results.refresh(from: candidates, query: "")
+        XCTAssertEqual(results.selectedId, weakerMatch.id)
+
+        results.refresh(from: candidates, query: "abc")
+        XCTAssertEqual(results.entries.map(\.id), [strongerMatch.id, weakerMatch.id])
+        XCTAssertEqual(results.selectedId, strongerMatch.id)
+
+        results.moveSelection(by: 1)
+        XCTAssertEqual(results.selectedId, weakerMatch.id)
+        results.refresh(from: candidates, query: "abc")
+        XCTAssertEqual(results.selectedId, weakerMatch.id)
+
+        results.refresh(from: candidates, query: "no matches")
+        XCTAssertNil(results.selectedId)
+    }
+
     func testOverlayPreservesFuzzyRankWithinPinnedAndUnpinnedGroups() {
         var olderPinned = makeTextEntry(id: 1, text: "abc")
         olderPinned.createdAt = Date(timeIntervalSince1970: 1)
