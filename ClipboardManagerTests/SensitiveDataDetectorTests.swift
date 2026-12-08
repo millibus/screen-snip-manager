@@ -22,7 +22,9 @@ final class SensitiveDataDetectorTests: XCTestCase {
 
         XCTAssertTrue(SensitiveDataDetector.shared.isSensitive(first + "\n" + second))
         XCTAssertTrue(SensitiveDataDetector.shared.isSensitive(first + "  " + second))
+        XCTAssertTrue(SensitiveDataDetector.shared.isSensitive("eyJhbGciOiJIUzI1NiIs\nInR5cCI6IkpXVCJ9"))
         XCTAssertFalse(SensitiveDataDetector.shared.isSensitive("1234" + String(repeating: " ", count: 40) + "5678"))
+        XCTAssertFalse(SensitiveDataDetector.shared.isSensitive("1234567890\n1234567890\n1234567890\n12"))
     }
 
     func testIgnoresShortOrLowEntropyText() {
