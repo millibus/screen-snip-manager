@@ -15,6 +15,10 @@ final class SensitiveDataDetector {
         let t = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard t.count >= minLength else { return false }
 
+        // A wrapped hex token can contain the whitespace that normally indicates prose or code.
+        if t.allSatisfy({ $0.isHexDigit || $0.isWhitespace }),
+           t.filter({ $0.isHexDigit }).count >= 32 { return true }
+
         // Exclude content that looks like URLs, JSON, or code (common clipboard content).
         if looksLikeNormalClipboardContent(t) { return false }
 
@@ -50,8 +54,6 @@ final class SensitiveDataDetector {
         if text.hasPrefix("ghp_") || text.hasPrefix("gho_") { return true }
         if text.hasPrefix("xoxb-") || text.hasPrefix("xoxp-") { return true }
         if text.hasPrefix("AKIA") && text.count == 20 { return true }
-        // Long hex token
-        if text.count >= 32, text.allSatisfy({ $0.isHexDigit || $0.isWhitespace }) { return true }
         return false
     }
 }

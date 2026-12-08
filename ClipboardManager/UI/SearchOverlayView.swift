@@ -211,19 +211,25 @@ struct SearchOverlayView: View {
         }
     }
 
-    private func refreshEntries() {
-        let maxHistory = UserDefaults.standard.object(forKey: UserDefaultsKeys.maxHistory) as? Int ?? UserDefaultsKeys.maxHistoryDefault
-        var all = ClipboardStore.shared.fetchEntriesWithoutImageData(limit: maxHistory)
+    static func matchingEntries(in entries: [ClipboardEntry], query: String) -> [ClipboardEntry] {
         let (tagFilter, searchQuery) = parseTagFilter(query)
+        var candidates = entries
         if let tag = tagFilter, !tag.isEmpty {
-            all = all.filter { tagsList(from: $0.tags).contains(tag) }
+            candidates = candidates.filter { tagsList(from: $0.tags).contains(tag) }
         }
-        var result = FuzzySearchService.shared.search(all, query: searchQuery)
-        result.sort { e1, e2 in
-            if e1.isPinned != e2.isPinned { return e1.isPinned }
-            return e1.createdAt > e2.createdAt
+        guard !searchQuery.isEmpty else {
+            return candidates.sorted { first, second in
+                if first.isPinned != second.isPinned { return first.isPinned }
+                return first.createdAt > second.createdAt
+            }
         }
-        entries = result
+        let ranked = FuzzySearchService.shared.search(candidates, query: searchQuery)
+        return ranked.filter(\.isPinned) + ranked.filter { !$0.isPinned }
+    }
+
+    private func refreshEntries() {
+        let all = ClipboardStore.shared.fetchEntriesWithoutImageData(limit: nil)
+        entries = Self.matchingEntries(in: all, query: query)
         if let first = entries.first, selectedId == nil || !entries.contains(where: { $0.id == selectedId }) {
             selectedId = first.id
         }
