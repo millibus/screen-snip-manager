@@ -18,7 +18,7 @@ final class FuzzySearchService {
         let pattern = Array(q.lowercased())
         var scored: [(ClipboardEntry, Double)] = []
         for entry in entries {
-            let text = entry.preview
+            let text = entry.contentType == .text ? (entry.textContent ?? "") : entry.preview
             if let score = fuzzyScore(pattern: pattern, in: text) {
                 scored.append((entry, score))
             }

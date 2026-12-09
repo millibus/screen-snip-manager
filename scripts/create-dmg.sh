@@ -25,7 +25,8 @@ VERSION="$(defaults read "$SOURCE_APP/Contents/Info" CFBundleShortVersionString 
 DMG_NAME="ClipboardManager-${VERSION}.dmg"
 DMG_PATH="$PROJECT_ROOT/$DMG_NAME"
 STAGING_DIR="$(mktemp -d -t clipboardmanager-dmg)"
-trap 'rm -rf "$STAGING_DIR"' EXIT
+DMG_TMP="${STAGING_DIR}-tmp.dmg"
+trap 'rm -rf "$STAGING_DIR"; rm -f "$DMG_TMP"' EXIT
 
 echo "Creating DMG for $APP_NAME (version $VERSION)..."
 
@@ -35,13 +36,10 @@ ln -s /Applications "$STAGING_DIR/Applications"
 SIZE_MB=$(du -sm "$STAGING_DIR" | cut -f1)
 SIZE_MB=$((SIZE_MB + 20))
 
-DMG_TMP="${STAGING_DIR}-tmp.dmg"
-
 hdiutil create -srcfolder "$STAGING_DIR" -volname "$VOLUME_NAME" -fs HFS+ \
   -format UDRW -size "${SIZE_MB}m" "$DMG_TMP" -quiet
 
-hdiutil convert "$DMG_TMP" -format UDZO -o "$DMG_PATH" -quiet
-rm -f "$DMG_TMP"
+hdiutil convert "$DMG_TMP" -format UDZO -o "$DMG_PATH" -ov -quiet
 
 echo "Created: $DMG_PATH"
 echo "Users can double-click the DMG and drag the app to Applications."

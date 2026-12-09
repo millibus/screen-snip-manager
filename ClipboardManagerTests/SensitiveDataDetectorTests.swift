@@ -16,6 +16,17 @@ final class SensitiveDataDetectorTests: XCTestCase {
         XCTAssertTrue(SensitiveDataDetector.shared.isSensitive("A1b2C3d4E5f6G7h8!9J0k1L2m3N4o5P6q7R8s9T0"))
     }
 
+    func testDetectsLongHexTokensWithLineBreaksOrMultipleSpaces() {
+        let first = "0123456789abcdef"
+        let second = "fedcba9876543210"
+
+        XCTAssertTrue(SensitiveDataDetector.shared.isSensitive(first + "\n" + second))
+        XCTAssertTrue(SensitiveDataDetector.shared.isSensitive(first + "  " + second))
+        XCTAssertTrue(SensitiveDataDetector.shared.isSensitive("eyJhbGciOiJIUzI1NiIs\nInR5cCI6IkpXVCJ9"))
+        XCTAssertFalse(SensitiveDataDetector.shared.isSensitive("1234" + String(repeating: " ", count: 40) + "5678"))
+        XCTAssertFalse(SensitiveDataDetector.shared.isSensitive("1234567890\n1234567890\n1234567890\n12"))
+    }
+
     func testIgnoresShortOrLowEntropyText() {
         XCTAssertFalse(SensitiveDataDetector.shared.isSensitive("short-token"))
         XCTAssertFalse(SensitiveDataDetector.shared.isSensitive("just some normal sentence that is long"))

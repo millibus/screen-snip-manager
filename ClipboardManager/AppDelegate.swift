@@ -5,8 +5,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var hotKeyService: HotKeyService?
     private var pasteboardWatcher: PasteboardWatcher?
     private var expiryCleanupTimer: Timer?
+    private var expiryCleanupStore: ClipboardStore?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        // Hosted unit tests supply their own pasteboards and stores.
+        guard NSClassFromString("XCTestCase") == nil else { return }
         registerDefaultPreferences()
 
         if let bundleId = Bundle.main.bundleIdentifier {
@@ -19,8 +22,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
         }
 
-        _ = ClipboardStore.shared
+        startExpiryCleanup(for: .shared)
         pasteboardWatcher = PasteboardWatcher()
+        pasteboardWatcher?.start()
         menuBarController = MenuBarController()
         menuBarController?.setup()
 
@@ -37,15 +41,27 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             object: nil
         )
 
-        expiryCleanupTimer = Timer.scheduledTimer(withTimeInterval: 60, repeats: true) { _ in
-            ClipboardStore.shared.deleteExpiredEntries()
-        }
-
         NSApp.setActivationPolicy(.accessory)
     }
 
-    func applicationWillTerminate(_ notification: Notification) {
+    func startExpiryCleanup(for store: ClipboardStore) {
         expiryCleanupTimer?.invalidate()
+        expiryCleanupStore = store
+        store.deleteExpiredEntries()
+        let timer = Timer(timeInterval: 5, repeats: true) { _ in
+            store.deleteExpiredEntries()
+        }
+        timer.tolerance = 0.5
+        RunLoop.main.add(timer, forMode: .common)
+        expiryCleanupTimer = timer
+    }
+
+    func applicationWillTerminate(_ notification: Notification) {
+        pasteboardWatcher = nil
+        expiryCleanupTimer?.invalidate()
+        expiryCleanupTimer = nil
+        expiryCleanupStore?.deleteExpiredEntries()
+        expiryCleanupStore = nil
         hotKeyService?.unregister()
     }
 

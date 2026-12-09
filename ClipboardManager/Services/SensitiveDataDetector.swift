@@ -15,9 +15,9 @@ final class SensitiveDataDetector {
         let t = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard t.count >= minLength else { return false }
 
-        if looksLikeNormalClipboardContent(t) { return false }
-
         if matchesKnownPatterns(t) { return true }
+
+        if looksLikeNormalClipboardContent(t) { return false }
 
         let hasLetter = t.contains { $0.isLetter }
         let hasDigit = t.contains { $0.isNumber }
@@ -44,7 +44,12 @@ final class SensitiveDataDetector {
         if text.hasPrefix("ghp_") || text.hasPrefix("gho_") { return true }
         if text.hasPrefix("xoxb-") || text.hasPrefix("xoxp-") { return true }
         if text.hasPrefix("AKIA") && text.count == 20 { return true }
-        if text.count >= 32, text.allSatisfy({ $0.isHexDigit || $0.isWhitespace }) { return true }
+        if text.allSatisfy({ $0.isHexDigit || $0.isWhitespace }) {
+            let hexDigits = text.filter { $0.isHexDigit }
+            if hexDigits.count >= 32 && hexDigits.contains(where: { $0.isLetter }) {
+                return true
+            }
+        }
         return false
     }
 }

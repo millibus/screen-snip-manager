@@ -29,6 +29,7 @@
 		A10000000000000000000092 /* ClipboardEntryTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000000000000000000097 /* ClipboardEntryTests.swift */; };
 		A10000000000000000000093 /* XCTest.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = A10000000000000000000098 /* XCTest.framework */; };
 		A100000000000000000000B2 /* ClipboardStoreTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A100000000000000000000B3 /* ClipboardStoreTests.swift */; };
+		A100000000000000000000B4 /* ClipboardLifecycleTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A100000000000000000000B5 /* ClipboardLifecycleTests.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
@@ -56,6 +57,7 @@
 		A10000000000000000000097 /* ClipboardEntryTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ClipboardEntryTests.swift; sourceTree = "<group>"; };
 		A10000000000000000000098 /* XCTest.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = XCTest.framework; path = System/Library/Frameworks/XCTest.framework; sourceTree = SDKROOT; };
 		A100000000000000000000B3 /* ClipboardStoreTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ClipboardStoreTests.swift; sourceTree = "<group>"; };
+		A100000000000000000000B5 /* ClipboardLifecycleTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ClipboardLifecycleTests.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXContainerItemProxy section */
@@ -160,6 +162,7 @@
 				A10000000000000000000096 /* SensitiveDataDetectorTests.swift */,
 				A10000000000000000000097 /* ClipboardEntryTests.swift */,
 				A100000000000000000000B3 /* ClipboardStoreTests.swift */,
+				A100000000000000000000B5 /* ClipboardLifecycleTests.swift */,
 			);
 			path = ClipboardManagerTests;
 			sourceTree = "<group>";
@@ -306,6 +309,7 @@
 				A10000000000000000000090 /* FuzzySearchServiceTests.swift in Sources */,
 				A10000000000000000000091 /* SensitiveDataDetectorTests.swift in Sources */,
 				A100000000000000000000B2 /* ClipboardStoreTests.swift in Sources */,
+				A100000000000000000000B4 /* ClipboardLifecycleTests.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
