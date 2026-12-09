@@ -507,9 +507,24 @@ class ShellScanner:
     def scan_code(self, stop_chars: set[str]) -> None:
         last = "\n"
         pending: list[tuple[str, bool]] = []
-        arith_depth = 0
+        arith_groups: list[int] = []
         while self.i < self.n:
             char = self.peek()
+            if char == ")" and arith_groups:
+                if arith_groups[-1] > 0:
+                    arith_groups[-1] -= 1
+                else:
+                    arith_groups.pop()
+                    self.bump()
+                    if self.peek() == ")":
+                        self.bump()
+                    self.seen_code = True
+                    last = ")"
+                    continue
+                self.bump()
+                self.seen_code = True
+                last = ")"
+                continue
             if char in stop_chars and not (char == "\n" and pending):
                 self.bump()
                 return
@@ -552,7 +567,7 @@ class ShellScanner:
                 self.bump()
                 self.bump()
                 self.bump()
-                arith_depth += 1
+                arith_groups.append(0)
                 self.seen_code = True
                 last = "("
                 continue
@@ -563,21 +578,20 @@ class ShellScanner:
                 self.scan_code(stop_chars={")"})
                 last = ")"
                 continue
-            if char == "(" and self.peek(1) == "(":
+            if char == "(" and self.peek(1) == "(" and not arith_groups:
                 self.bump()
                 self.bump()
-                arith_depth += 1
+                arith_groups.append(0)
                 self.seen_code = True
                 last = "("
                 continue
-            if char == ")" and self.peek(1) == ")" and arith_depth:
+            if char == "(" and arith_groups:
+                arith_groups[-1] += 1
                 self.bump()
-                self.bump()
-                arith_depth -= 1
                 self.seen_code = True
-                last = ")"
+                last = "("
                 continue
-            if char == "<" and self.peek(1) == "<" and arith_depth == 0:
+            if char == "<" and self.peek(1) == "<" and not arith_groups:
                 heredoc = self.scan_heredoc_opener()
                 self.seen_code = True
                 if heredoc is not None:
