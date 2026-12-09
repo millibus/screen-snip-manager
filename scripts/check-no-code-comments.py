@@ -58,6 +58,28 @@ SHELL_DIRECTIVE = re.compile(
     re.IGNORECASE,
 )
 SHELL_COMMENT_PREVIOUS = set(" \t\r\n;|&()<>")
+SWIFT_EXPR_KEYWORDS = {
+    "as",
+    "async",
+    "await",
+    "case",
+    "catch",
+    "defer",
+    "else",
+    "for",
+    "guard",
+    "if",
+    "in",
+    "inout",
+    "is",
+    "repeat",
+    "return",
+    "switch",
+    "throw",
+    "try",
+    "where",
+    "while",
+}
 
 FAILURE_BANNER = (
     "explanatory code comments are not allowed in first-party Swift and shell sources.\n"
@@ -192,6 +214,7 @@ class SwiftScanner:
         self.line = 1
         self.seen_code = False
         self.line_has_code = False
+        self.last_word = ""
         self.found: list[Found] = []
 
     def peek(self, offset: int = 0) -> str:
@@ -218,6 +241,7 @@ class SwiftScanner:
 
     def scan_code(self, stop_paren: bool, allow_doc: bool) -> None:
         depth = 1 if stop_paren else 0
+        expr_start = True
         while self.i < self.n:
             char = self.peek()
             if char in " \t\r":
@@ -234,11 +258,30 @@ class SwiftScanner:
                 continue
             if self.at_string():
                 self.scan_string()
+                expr_start = False
+                continue
+            if self.at_extended_regex():
+                self.scan_extended_regex()
+                expr_start = False
+                continue
+            if char == "/" and expr_start and self.peek(1) not in " \t\r\n":
+                if self.scan_basic_regex():
+                    expr_start = False
+                    continue
+            if char.isalpha() or char == "_":
+                self.scan_identifier()
+                word = self.last_word
+                expr_start = word in SWIFT_EXPR_KEYWORDS
+                continue
+            if char.isdigit():
+                self.scan_number()
+                expr_start = False
                 continue
             if char == "(":
                 depth += 1
                 self.bump()
                 self.mark_code()
+                expr_start = True
                 continue
             if char == ")":
                 if stop_paren and depth == 1:
@@ -248,9 +291,89 @@ class SwiftScanner:
                     depth -= 1
                 self.bump()
                 self.mark_code()
+                expr_start = False
+                continue
+            if char == "]":
+                self.bump()
+                self.mark_code()
+                expr_start = False
+                continue
+            if char == ".":
+                self.bump()
+                self.mark_code()
+                expr_start = False
                 continue
             self.bump()
             self.mark_code()
+            expr_start = True
+
+    def scan_identifier(self) -> None:
+        start = self.i
+        self.bump()
+        while self.peek().isalnum() or self.peek() == "_":
+            self.bump()
+        self.last_word = self.text[start:self.i]
+        self.mark_code()
+
+    def scan_number(self) -> None:
+        self.bump()
+        while self.peek().isalnum() or self.peek() in "._":
+            if self.peek() == "." and not self.peek(1).isdigit():
+                break
+            self.bump()
+        self.mark_code()
+
+    def at_extended_regex(self) -> bool:
+        index = self.i
+        hashes = 0
+        while index < self.n and self.text[index] == "#":
+            hashes += 1
+            index += 1
+        return hashes > 0 and index < self.n and self.text[index] == "/"
+
+    def scan_extended_regex(self) -> None:
+        hashes = 0
+        while self.peek() == "#":
+            hashes += 1
+            self.bump()
+        self.bump()
+        self.mark_code()
+        closer = "/" + ("#" * hashes)
+        while self.i < self.n:
+            if self.peek() == "\\":
+                self.bump()
+                if self.i < self.n:
+                    self.bump()
+                continue
+            if self.text.startswith(closer, self.i) and self.peek(len(closer)) != "#":
+                for _ in range(len(closer)):
+                    self.bump()
+                self.mark_code()
+                return
+            self.bump()
+
+    def scan_basic_regex(self) -> bool:
+        end = self.basic_regex_end()
+        if end is None:
+            return False
+        while self.i < end:
+            self.bump()
+        self.mark_code()
+        return True
+
+    def basic_regex_end(self) -> int | None:
+        index = self.i + 1
+        if index >= self.n or self.text[index] in " \t\r\n":
+            return None
+        while index < self.n:
+            char = self.text[index]
+            if char == "\\":
+                index += 2
+                continue
+            if char == "/":
+                return index + 1
+            index += 1
+        return None
 
     def at_string(self) -> bool:
         index = self.i
@@ -352,10 +475,11 @@ class ShellScanner:
         self.seen_code = False
         self.found: list[Found] = []
 
-    def peek(self) -> str:
-        if self.i >= self.n:
+    def peek(self, offset: int = 0) -> str:
+        index = self.i + offset
+        if index >= self.n:
             return ""
-        return self.text[self.i]
+        return self.text[index]
 
     def bump(self) -> str:
         char = self.text[self.i]
@@ -370,12 +494,20 @@ class ShellScanner:
 
     def scan_code(self, stop_chars: set[str]) -> None:
         last = "\n"
+        pending: list[tuple[str, bool]] = []
         while self.i < self.n:
             char = self.peek()
-            if char in stop_chars:
+            if char in stop_chars and not (char == "\n" and pending):
                 self.bump()
                 return
-            if char == "\\":
+            if char == "\n":
+                self.bump()
+                if pending:
+                    self.consume_heredocs(pending)
+                    pending.clear()
+                last = "\n"
+                continue
+            if char == "\\" :
                 self.bump()
                 if self.i < self.n:
                     escaped = self.bump()
@@ -403,17 +535,85 @@ class ShellScanner:
                 self.seen_code = True
                 last = "`"
                 continue
-            if char == "$" and self.i + 1 < self.n and self.text[self.i + 1] == "(":
+            if char == "$" and self.peek(1) == "(":
                 self.bump()
                 self.bump()
                 self.seen_code = True
                 self.scan_code(stop_chars={")"})
                 last = ")"
                 continue
+            if char == "<" and self.peek(1) == "<":
+                heredoc = self.scan_heredoc_opener()
+                self.seen_code = True
+                if heredoc is not None:
+                    pending.append(heredoc)
+                    last = "<"
+                    continue
+                last = "<"
+                continue
             self.bump()
             if char not in " \t\r\n":
                 self.seen_code = True
             last = char
+        if pending:
+            self.consume_heredocs(pending)
+
+    def scan_heredoc_opener(self) -> tuple[str, bool] | None:
+        self.bump()
+        self.bump()
+        if self.peek() == "<":
+            self.bump()
+            return None
+        strip_tabs = False
+        if self.peek() == "-":
+            strip_tabs = True
+            self.bump()
+        while self.peek() in " \t":
+            self.bump()
+        delimiter = self.read_heredoc_word()
+        if not delimiter:
+            return None
+        return delimiter, strip_tabs
+
+    def read_heredoc_word(self) -> str:
+        chars: list[str] = []
+        if self.peek() in "'\"":
+            quote = self.bump()
+            while self.peek() not in {quote, "\n", ""}:
+                chars.append(self.bump())
+            if self.peek() == quote:
+                self.bump()
+            return "".join(chars)
+        while self.peek() not in " \t\r\n;&|<>()`":
+            char = self.peek()
+            if char == "\\":
+                self.bump()
+                if self.peek() not in {"\n", ""}:
+                    chars.append(self.bump())
+                continue
+            if char in "'\"":
+                quote = self.bump()
+                while self.peek() not in {quote, "\n", ""}:
+                    chars.append(self.bump())
+                if self.peek() == quote:
+                    self.bump()
+                continue
+            chars.append(self.bump())
+        return "".join(chars)
+
+    def consume_heredocs(self, pending: list[tuple[str, bool]]) -> None:
+        for delimiter, strip_tabs in pending:
+            while self.i < self.n:
+                start = self.i
+                while self.peek() not in {"\n", ""}:
+                    self.bump()
+                line = self.text[start:self.i]
+                if self.peek() == "\n":
+                    self.bump()
+                if strip_tabs:
+                    line = line.lstrip("\t")
+                if line == delimiter:
+                    break
 
     def scan_single(self) -> None:
         self.bump()
