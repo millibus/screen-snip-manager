@@ -175,7 +175,7 @@ def is_directive(body: str, language: str) -> bool:
         "shell": SHELL_DIRECTIVE,
         "python": PYTHON_DIRECTIVE,
     }[language]
-    return bool(pattern.match(lines[0]))
+    return all(pattern.match(line) for line in lines)
 
 
 def leading_run_is_license(comments: list[Found]) -> bool:

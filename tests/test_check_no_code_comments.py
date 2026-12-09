@@ -84,6 +84,21 @@ let forced = value as! Int
         found = texts(source, "swift")
         self.assertEqual(found, [CHECK.REMOVE_INSTEAD + ": /* explanatory */"])
 
+    def test_directive_block_rejects_an_explanation_line(self) -> None:
+        source = """
+let value = 1
+/* swiftlint:disable force_cast
+Explains the next cast.
+*/
+let forced = value as! Int
+/* swiftlint:disable force_cast
+swiftlint:disable line_length */
+let other = 1
+"""
+        found = texts(source, "swift")
+        self.assertEqual(len(found), 1)
+        self.assertIn("Explains the next cast", found[0])
+
 
 if __name__ == "__main__":
     unittest.main()
