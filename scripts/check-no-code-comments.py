@@ -140,13 +140,22 @@ def collapse(text: str) -> str:
 
 
 def normalized_lines(body: str) -> list[str]:
+    text = body.strip()
+    if text.startswith("/*"):
+        text = text[2:]
+    if text.endswith("*/"):
+        text = text[:-2]
     lines: list[str] = []
-    for raw in body.splitlines() or [body]:
+    for raw in text.splitlines() or [text]:
         line = raw.strip()
-        if line.startswith(("//", "#")):
-            line = line.lstrip("/#").strip()
+        if line.startswith("//"):
+            line = line[2:].strip()
+        elif line.startswith("#"):
+            line = line[1:].strip()
         if line.startswith("*"):
             line = line[1:].strip()
+        if line.endswith("*/"):
+            line = line[:-2].strip()
         if line:
             lines.append(line)
     return lines

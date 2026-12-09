@@ -74,6 +74,16 @@ echo ok
 """
         self.assertEqual(texts(source, "shell"), [])
 
+    def test_swift_block_comment_keeps_directive_and_license(self) -> None:
+        source = """/* Copyright (c) 2024 Example */
+let value = 1
+/* swiftlint:disable:next force_cast */
+let forced = value as! Int
+/* explanatory */
+"""
+        found = texts(source, "swift")
+        self.assertEqual(found, [CHECK.REMOVE_INSTEAD + ": /* explanatory */"])
+
 
 if __name__ == "__main__":
     unittest.main()
