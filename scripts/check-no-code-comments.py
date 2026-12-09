@@ -1,0 +1,529 @@
+#!/usr/bin/env python3
+"""Fail if first-party Swift or shell sources contain explanatory comments.
+
+PR #10 removed restating // comments from Swift and # comments from shell
+scripts. This check stops those comments from coming back.
+
+Allowed:
+- Swift documentation comments (///) on their own line. This repo uses them.
+- License headers before the first line of code, when that leading run contains
+  a copyright, SPDX, or license-name marker.
+- Linter and formatter directives (swiftlint, swift-format, shellcheck, noqa).
+- A shell shebang on line 1.
+
+Anything else should be deleted. Express the intent in a name, type, or function.
+"""
+
+from __future__ import annotations
+
+import os
+import re
+import sys
+from dataclasses import dataclass
+from pathlib import Path
+
+SOURCE_ROOTS = ("ClipboardManager", "ClipboardManagerTests", "scripts")
+SOURCE_SUFFIXES = {".swift": "swift", ".sh": "shell"}
+SKIP_DIRS = {
+    ".build",
+    ".git",
+    ".swiftpm",
+    "build",
+    "Carthage",
+    "DerivedData",
+    "Pods",
+    "third_party",
+    "vendor",
+}
+
+LICENSE_MARKER = re.compile(
+    r"SPDX-License-Identifier|\bCopyright\b|\(c\)|©|"
+    r"\bAll rights reserved\b|\bLicensed under\b|"
+    r"\bMIT License\b|\bApache License\b|\bBSD License\b|"
+    r"\bPermission is hereby granted\b",
+    re.IGNORECASE,
+)
+LICENSE_LINE = re.compile(
+    r"^(?:SPDX-License-Identifier\b|Copyright\b|\(c\)|©|"
+    r"All rights reserved\b|Licensed under\b|"
+    r"MIT License\b|Apache License\b|BSD License\b)",
+    re.IGNORECASE,
+)
+SWIFT_DIRECTIVE = re.compile(
+    r"^(?:swiftlint\b|swift-format\b|swiftformat\b|sourcery\b|periphery\b)",
+    re.IGNORECASE,
+)
+SHELL_DIRECTIVE = re.compile(
+    r"^(?:shellcheck\b|noqa\b|fmt:|type:\s*ignore\b|pylint:|pyright:)",
+    re.IGNORECASE,
+)
+SHELL_COMMENT_PREVIOUS = set(" \t\r\n;|&()<>")
+
+FAILURE_BANNER = (
+    "explanatory code comments are not allowed in first-party Swift and shell sources.\n"
+    "Remove the comment. Express the intent in a name, type, or function instead of restating the code.\n"
+    "Allowed: Swift documentation comments (///) on their own line, license headers, "
+    "linter directives, and shebangs."
+)
+REMOVE_INSTEAD = (
+    "Remove this comment. Express the intent in a name, type, or function "
+    "instead of restating it"
+)
+
+
+@dataclass
+class Found:
+    line: int
+    body: str
+    display: str
+    before_code: bool
+    is_doc: bool = False
+    is_shebang: bool = False
+
+
+@dataclass
+class Violation:
+    path: str
+    line: int
+    message: str
+
+
+def repo_root() -> Path:
+    return Path(__file__).resolve().parent.parent
+
+
+def iter_repo_sources(root: Path) -> list[Path]:
+    found: list[Path] = []
+    for name in SOURCE_ROOTS:
+        base = root / name
+        if not base.is_dir():
+            continue
+        for dirpath, dirnames, filenames in os.walk(base):
+            dirnames[:] = sorted(
+                d for d in dirnames if d not in SKIP_DIRS and not d.startswith(".")
+            )
+            for filename in sorted(filenames):
+                path = Path(dirpath) / filename
+                if path.suffix in SOURCE_SUFFIXES and path.is_file():
+                    found.append(path)
+    return found
+
+
+def format_path(path: Path) -> str:
+    resolved = path.resolve()
+    for base in (Path.cwd().resolve(), repo_root()):
+        try:
+            return resolved.relative_to(base).as_posix()
+        except ValueError:
+            continue
+    return path.as_posix()
+
+
+def collapse(prefix: str, body: str) -> str:
+    text = " ".join(f"{prefix}{body}".split())
+    if len(text) > 180:
+        return text[:177] + "..."
+    return text
+
+
+def normalized_lines(body: str) -> list[str]:
+    lines: list[str] = []
+    for raw in body.splitlines() or [body]:
+        line = raw.strip()
+        if line.startswith("*"):
+            line = line[1:].strip()
+        if line:
+            lines.append(line)
+    return lines
+
+
+def is_license_text(body: str) -> bool:
+    lines = normalized_lines(body)
+    return bool(lines) and all(LICENSE_LINE.match(line) for line in lines)
+
+
+def is_directive(body: str, language: str) -> bool:
+    lines = normalized_lines(body)
+    if not lines:
+        return False
+    pattern = SWIFT_DIRECTIVE if language == "swift" else SHELL_DIRECTIVE
+    return bool(pattern.match(lines[0]))
+
+
+def leading_run_is_license(comments: list[Found]) -> bool:
+    leading = [
+        comment.body
+        for comment in comments
+        if comment.before_code and not comment.is_doc and not comment.is_shebang
+    ]
+    if not leading:
+        return False
+    return bool(LICENSE_MARKER.search("\n".join(leading)))
+
+
+def violations_for(path: Path, text: str, language: str) -> list[Violation]:
+    comments = scan_swift(text) if language == "swift" else scan_shell(text)
+    header_is_license = leading_run_is_license(comments)
+    display_path = format_path(path)
+    violations: list[Violation] = []
+    for comment in comments:
+        if comment.is_doc or comment.is_shebang:
+            continue
+        if is_directive(comment.body, language) or is_license_text(comment.body):
+            continue
+        if comment.before_code and header_is_license:
+            continue
+        snippet = comment.display
+        violations.append(
+            Violation(
+                path=display_path,
+                line=comment.line,
+                message=f"{REMOVE_INSTEAD}: {snippet}",
+            )
+        )
+    return violations
+
+
+class SwiftScanner:
+    def __init__(self, text: str) -> None:
+        self.text = text
+        self.n = len(text)
+        self.i = 0
+        self.line = 1
+        self.seen_code = False
+        self.line_has_code = False
+        self.found: list[Found] = []
+
+    def peek(self, offset: int = 0) -> str:
+        index = self.i + offset
+        if index >= self.n:
+            return ""
+        return self.text[index]
+
+    def bump(self) -> str:
+        char = self.text[self.i]
+        self.i += 1
+        if char == "\n":
+            self.line += 1
+            self.line_has_code = False
+        return char
+
+    def mark_code(self) -> None:
+        self.seen_code = True
+        self.line_has_code = True
+
+    def scan(self) -> list[Found]:
+        self.scan_code(stop_paren=False, allow_doc=True)
+        return self.found
+
+    def scan_code(self, stop_paren: bool, allow_doc: bool) -> None:
+        depth = 1 if stop_paren else 0
+        while self.i < self.n:
+            char = self.peek()
+            if char in " \t\r":
+                self.bump()
+                continue
+            if char == "\n":
+                self.bump()
+                continue
+            if char == "/" and self.peek(1) == "/":
+                self.scan_line_comment(allow_doc)
+                continue
+            if char == "/" and self.peek(1) == "*":
+                self.scan_block_comment()
+                continue
+            if self.at_string():
+                self.scan_string()
+                continue
+            if char == "(":
+                depth += 1
+                self.bump()
+                self.mark_code()
+                continue
+            if char == ")":
+                if stop_paren and depth == 1:
+                    self.bump()
+                    return
+                if depth > 0:
+                    depth -= 1
+                self.bump()
+                self.mark_code()
+                continue
+            self.bump()
+            self.mark_code()
+
+    def at_string(self) -> bool:
+        index = self.i
+        while index < self.n and self.text[index] == "#":
+            index += 1
+        return index < self.n and self.text[index] == '"'
+
+    def scan_string(self) -> None:
+        hashes = 0
+        while self.peek() == "#":
+            hashes += 1
+            self.bump()
+        multiline = self.text.startswith('"""', self.i)
+        opener = 3 if multiline else 1
+        for _ in range(opener):
+            self.bump()
+        self.mark_code()
+        closer = ('"""' if multiline else '"') + ("#" * hashes)
+        interpolation = "\\" + ("#" * hashes) + "("
+        while self.i < self.n:
+            if self.text.startswith(interpolation, self.i):
+                for _ in range(len(interpolation)):
+                    self.bump()
+                self.scan_code(stop_paren=True, allow_doc=False)
+                self.mark_code()
+                continue
+            if hashes == 0 and self.peek() == "\\":
+                self.bump()
+                if self.i < self.n:
+                    self.bump()
+                continue
+            if self.text.startswith(closer, self.i):
+                for _ in range(len(closer)):
+                    self.bump()
+                self.mark_code()
+                return
+            self.bump()
+
+    def scan_line_comment(self, allow_doc: bool) -> None:
+        start_line = self.line
+        before_code = not self.seen_code
+        at_line_start = not self.line_has_code
+        self.bump()
+        self.bump()
+        body_start = self.i
+        while self.i < self.n and self.peek() != "\n":
+            self.bump()
+        body = self.text[body_start:self.i]
+        is_doc = allow_doc and at_line_start and body.startswith("/")
+        self.found.append(
+            Found(
+                line=start_line,
+                body=body,
+                display=collapse("//", body),
+                before_code=before_code,
+                is_doc=is_doc,
+            )
+        )
+
+    def scan_block_comment(self) -> None:
+        start_line = self.line
+        before_code = not self.seen_code
+        self.bump()
+        self.bump()
+        body_start = self.i
+        while self.i + 1 < self.n:
+            if self.peek() == "*" and self.peek(1) == "/":
+                body = self.text[body_start:self.i]
+                self.bump()
+                self.bump()
+                self.found.append(
+                    Found(
+                        line=start_line,
+                        body=body,
+                        display=collapse("/*", body + "*/"),
+                        before_code=before_code,
+                    )
+                )
+                return
+            self.bump()
+        body = self.text[body_start:]
+        self.i = self.n
+        self.found.append(
+            Found(
+                line=start_line,
+                body=body,
+                display=collapse("/*", body),
+                before_code=before_code,
+            )
+        )
+
+
+class ShellScanner:
+    def __init__(self, text: str) -> None:
+        self.text = text
+        self.n = len(text)
+        self.i = 0
+        self.line = 1
+        self.seen_code = False
+        self.found: list[Found] = []
+
+    def peek(self) -> str:
+        if self.i >= self.n:
+            return ""
+        return self.text[self.i]
+
+    def bump(self) -> str:
+        char = self.text[self.i]
+        self.i += 1
+        if char == "\n":
+            self.line += 1
+        return char
+
+    def scan(self) -> list[Found]:
+        self.scan_code(stop_chars=set())
+        return self.found
+
+    def scan_code(self, stop_chars: set[str]) -> None:
+        last = "\n"
+        while self.i < self.n:
+            char = self.peek()
+            if char in stop_chars:
+                self.bump()
+                return
+            if char == "\\":
+                self.bump()
+                if self.i < self.n:
+                    escaped = self.bump()
+                    if escaped not in " \t\r\n":
+                        self.seen_code = True
+                    last = escaped
+                continue
+            if char == "'":
+                self.scan_single()
+                self.seen_code = True
+                last = "'"
+                continue
+            if char == '"':
+                self.scan_double()
+                self.seen_code = True
+                last = '"'
+                continue
+            if char == "#" and last in SHELL_COMMENT_PREVIOUS:
+                self.scan_comment()
+                last = "\n"
+                continue
+            if char == "`":
+                self.bump()
+                self.scan_code(stop_chars={"`"})
+                self.seen_code = True
+                last = "`"
+                continue
+            if char == "$" and self.i + 1 < self.n and self.text[self.i + 1] == "(":
+                self.bump()
+                self.bump()
+                self.seen_code = True
+                self.scan_code(stop_chars={")"})
+                last = ")"
+                continue
+            self.bump()
+            if char not in " \t\r\n":
+                self.seen_code = True
+            last = char
+
+    def scan_single(self) -> None:
+        self.bump()
+        while self.i < self.n and self.peek() != "'":
+            self.bump()
+        if self.i < self.n:
+            self.bump()
+
+    def scan_double(self) -> None:
+        self.bump()
+        while self.i < self.n:
+            char = self.peek()
+            if char == "\\":
+                self.bump()
+                if self.i < self.n:
+                    self.bump()
+                continue
+            if char == '"':
+                self.bump()
+                return
+            if char == "$" and self.i + 1 < self.n and self.text[self.i + 1] == "(":
+                self.bump()
+                self.bump()
+                self.scan_code(stop_chars={")"})
+                continue
+            if char == "`":
+                self.bump()
+                self.scan_code(stop_chars={"`"})
+                continue
+            self.bump()
+
+    def scan_comment(self) -> None:
+        start_line = self.line
+        before_code = not self.seen_code
+        hash_index = self.i
+        self.bump()
+        body_start = self.i
+        while self.i < self.n and self.peek() != "\n":
+            self.bump()
+        body = self.text[body_start:self.i]
+        is_shebang = (
+            start_line == 1
+            and hash_index == 0
+            and body.startswith("!")
+            and before_code
+        )
+        self.found.append(
+            Found(
+                line=start_line,
+                body=body,
+                display=collapse("#", body),
+                before_code=before_code,
+                is_shebang=is_shebang,
+            )
+        )
+
+
+def scan_swift(text: str) -> list[Found]:
+    return SwiftScanner(text).scan()
+
+
+def scan_shell(text: str) -> list[Found]:
+    return ShellScanner(text).scan()
+
+
+def check_file(path: Path) -> list[Violation]:
+    language = SOURCE_SUFFIXES.get(path.suffix)
+    if language is None:
+        raise ValueError(f"{path}: expected a .swift or .sh file")
+    text = path.read_text(encoding="utf-8")
+    return violations_for(path, text, language)
+
+
+def emit(violations: list[Violation]) -> int:
+    if not violations:
+        print("No explanatory code comments in first-party source.")
+        return 0
+    print(FAILURE_BANNER)
+    print(f"Found {len(violations)} explanatory comment(s).")
+    for violation in violations:
+        print(f"{violation.path}:{violation.line}: {violation.message}")
+        if os.environ.get("GITHUB_ACTIONS") == "true":
+            detail = violation.message.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+            print(f"::error file={violation.path},line={violation.line}::{detail}")
+    return 1
+
+
+def main(argv: list[str]) -> int:
+    if any(arg in {"-h", "--help"} for arg in argv):
+        print(
+            "usage: check-no-code-comments.py [file ...]\n"
+            "With no files, scan ClipboardManager, ClipboardManagerTests, and scripts.",
+            file=sys.stderr,
+        )
+        return 0
+    if argv:
+        paths = [Path(arg) for arg in argv]
+    else:
+        paths = iter_repo_sources(repo_root())
+    violations: list[Violation] = []
+    for path in paths:
+        if not path.is_file():
+            print(f"{path}: not a file", file=sys.stderr)
+            return 2
+        if path.suffix not in SOURCE_SUFFIXES:
+            print(f"{path}: expected a .swift or .sh file", file=sys.stderr)
+            return 2
+        violations.extend(check_file(path))
+    return emit(violations)
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

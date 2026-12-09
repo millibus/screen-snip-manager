@@ -29,3 +29,13 @@ jobs:
             -destination "platform=macOS" \
             CODE_SIGNING_ALLOWED=NO \
             CODE_SIGNING_REQUIRED=NO
+
+  comments:
+    name: No explanatory comments
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Reject explanatory code comments
+        run: python3 scripts/check-no-code-comments.py
