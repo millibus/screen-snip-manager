@@ -8,7 +8,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var expiryCleanupStore: ClipboardStore?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
-        // Hosted unit tests supply their own pasteboards and stores.
         guard NSClassFromString("XCTestCase") == nil else { return }
         registerDefaultPreferences()
 
