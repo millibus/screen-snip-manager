@@ -504,10 +504,16 @@ class ShellScanner:
         self.scan_code(stop_chars=set())
         return self.found
 
-    def scan_code(self, stop_chars: set[str]) -> None:
+    def scan_code(
+        self,
+        stop_chars: set[str],
+        arith_groups: list[int] | None = None,
+        stop_when_arith_done: bool = False,
+    ) -> None:
         last = "\n"
         pending: list[tuple[str, bool]] = []
-        arith_groups: list[int] = []
+        if arith_groups is None:
+            arith_groups = []
         while self.i < self.n:
             char = self.peek()
             if char == ")" and arith_groups:
@@ -520,6 +526,8 @@ class ShellScanner:
                         self.bump()
                     self.seen_code = True
                     last = ")"
+                    if stop_when_arith_done and not arith_groups:
+                        return
                     continue
                 self.bump()
                 self.seen_code = True
@@ -562,6 +570,10 @@ class ShellScanner:
                 self.scan_code(stop_chars={"`"})
                 self.seen_code = True
                 last = "`"
+                continue
+            if char == "$" and self.peek(1) == "{":
+                self.scan_parameter_expansion()
+                last = "}"
                 continue
             if char == "$" and self.peek(1) == "(" and self.peek(2) == "(":
                 self.bump()
@@ -606,6 +618,46 @@ class ShellScanner:
             last = char
         if pending:
             self.consume_heredocs(pending)
+
+    def scan_parameter_expansion(self) -> None:
+        self.bump()
+        self.bump()
+        depth = 1
+        while self.i < self.n and depth:
+            char = self.peek()
+            if char == "\\":
+                self.bump()
+                if self.i < self.n:
+                    self.bump()
+                continue
+            if char == "'":
+                self.scan_single()
+                continue
+            if char == '"':
+                self.scan_double()
+                continue
+            if char == "$" and self.peek(1) == "{":
+                self.scan_parameter_expansion()
+                continue
+            if char == "$" and self.peek(1) == "(" and self.peek(2) == "(":
+                self.bump()
+                self.bump()
+                self.bump()
+                self.scan_code(stop_chars=set(), arith_groups=[0], stop_when_arith_done=True)
+                continue
+            if char == "$" and self.peek(1) == "(":
+                self.bump()
+                self.bump()
+                self.scan_code(stop_chars={")"})
+                continue
+            if char == "`":
+                self.bump()
+                self.scan_code(stop_chars={"`"})
+                continue
+            if char == "}":
+                depth -= 1
+            self.bump()
+        self.seen_code = True
 
     def scan_heredoc_opener(self) -> tuple[str, bool] | None:
         self.bump()
