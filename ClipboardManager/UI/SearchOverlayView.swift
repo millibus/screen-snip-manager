@@ -65,7 +65,7 @@ struct SearchOverlayView: View {
     var onSelect: ((ClipboardEntry) -> Void)?
     var onDismiss: (() -> Void)?
 
-    private let debounceNs: UInt64 = 120_000_000 // 120ms
+    private let debounceNs: UInt64 = 120_000_000
 
     init(refreshTrigger: OverlayRefreshTrigger, onSelect: ((ClipboardEntry) -> Void)? = nil, onDismiss: (() -> Void)? = nil) {
         self.refreshTrigger = refreshTrigger
@@ -283,7 +283,6 @@ struct SearchOverlayView: View {
 
 }
 
-// Sheet for adding a tag; entry is identified so we need Binding for text only.
 struct AddTagSheet: View {
     let entry: ClipboardEntry
     @Binding var tagText: String

@@ -1,10 +1,4 @@
 #!/usr/bin/env bash
-# Create a DMG for ClipboardManager.app for distribution.
-# Usage: ./scripts/create-dmg.sh [path/to/ClipboardManager.app]
-#   If no path is given, uses build/Build/Products/Release/ClipboardManager.app
-#   if it exists (e.g. after ./scripts/build-and-install.sh or a Release build).
-# Output: ClipboardManager-<version>.dmg in the project root.
-# Users double-click the DMG and drag the app to Applications.
 
 set -e
 
@@ -27,7 +21,6 @@ if [[ ! -d "$SOURCE_APP" ]]; then
   exit 1
 fi
 
-# Read version from the app's Info.plist
 VERSION="$(defaults read "$SOURCE_APP/Contents/Info" CFBundleShortVersionString 2>/dev/null || echo "1.0")"
 DMG_NAME="ClipboardManager-${VERSION}.dmg"
 DMG_PATH="$PROJECT_ROOT/$DMG_NAME"
@@ -40,7 +33,6 @@ echo "Creating DMG for $APP_NAME (version $VERSION)..."
 cp -R "$SOURCE_APP" "$STAGING_DIR/"
 ln -s /Applications "$STAGING_DIR/Applications"
 
-# Size: content size + ~20 MB for filesystem and padding
 SIZE_MB=$(du -sm "$STAGING_DIR" | cut -f1)
 SIZE_MB=$((SIZE_MB + 20))
 

@@ -71,7 +71,6 @@ final class ClipboardStore {
         guard let db = dbQueue else { return }
         do {
             try db.write { db in
-                // Refresh recency and any new expiry without downgrading the stored sensitivity.
                 let existing = try Int64.fetchOne(db, sql: "SELECT id FROM clipboard_entries WHERE hash = ?", arguments: [hash])
                 if let id = existing {
                     let now = Date().timeIntervalSince1970
@@ -167,7 +166,7 @@ final class ClipboardStore {
                         id: row["id"] ?? 0,
                         contentType: ContentType(rawValue: row["content_type"] ?? "text") ?? .text,
                         textContent: row["text_content"],
-                        imageData: nil, // Omit image data
+                        imageData: nil,
                         hash: row["hash"] ?? "",
                         createdAt: Date(timeIntervalSince1970: row["created_at"] ?? 0),
                         expiresAt: expiresAtRaw.map { Date(timeIntervalSince1970: $0) },

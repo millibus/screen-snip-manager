@@ -1,8 +1,4 @@
 #!/usr/bin/env bash
-# Build ClipboardManager in Release and copy the app to /Applications.
-# Run from the project root (parent of ClipboardManager.xcodeproj).
-# No code signing required for local use. First launch may trigger Gatekeeper;
-# use right-click → Open once, or: xattr -cr /Applications/ClipboardManager.app
 
 set -e
 

@@ -12,7 +12,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         guard NSClassFromString("XCTestCase") == nil else { return }
         registerDefaultPreferences()
 
-        // Single instance: if another instance is already running, activate it and quit this launch
         if let bundleId = Bundle.main.bundleIdentifier {
             let running = NSRunningApplication.runningApplications(withBundleIdentifier: bundleId)
             let others = running.filter { $0.processIdentifier != ProcessInfo.processInfo.processIdentifier }
@@ -75,7 +74,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             UserDefaultsKeys.storeSensitiveData: UserDefaultsKeys.storeSensitiveDataDefault,
             UserDefaultsKeys.sensitiveExpirySeconds: UserDefaultsKeys.sensitiveExpirySecondsDefault,
         ])
-        // Generate UI Code (Gemini) was removed; drop any API key earlier builds saved in plain-text preferences.
         UserDefaults.standard.removeObject(forKey: "geminiAPIKey")
     }
 
