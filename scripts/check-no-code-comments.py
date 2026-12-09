@@ -567,8 +567,8 @@ class ShellScanner:
                 continue
             if char == "`":
                 self.bump()
-                self.scan_code(stop_chars={"`"})
                 self.seen_code = True
+                self.scan_code(stop_chars={"`"})
                 last = "`"
                 continue
             if char == "$" and self.peek(1) == "{":
@@ -620,6 +620,7 @@ class ShellScanner:
             self.consume_heredocs(pending)
 
     def scan_parameter_expansion(self) -> None:
+        self.seen_code = True
         self.bump()
         self.bump()
         depth = 1
@@ -657,7 +658,6 @@ class ShellScanner:
             if char == "}":
                 depth -= 1
             self.bump()
-        self.seen_code = True
 
     def scan_heredoc_opener(self) -> tuple[str, bool] | None:
         self.bump()
@@ -724,6 +724,7 @@ class ShellScanner:
             self.bump()
 
     def scan_double(self) -> None:
+        self.seen_code = True
         self.bump()
         while self.i < self.n:
             char = self.peek()
