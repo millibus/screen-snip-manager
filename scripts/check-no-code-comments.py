@@ -249,6 +249,12 @@ class SwiftScanner:
                 continue
             if char == "\n":
                 self.bump()
+                expr_start = True
+                continue
+            if char == "/" and self.peek(1) in "/*" and self.slash_is_escaped():
+                self.bump()
+                self.mark_code()
+                expr_start = True
                 continue
             if char == "/" and self.peek(1) == "/":
                 self.scan_line_comment(allow_doc)
@@ -264,7 +270,7 @@ class SwiftScanner:
                 self.scan_extended_regex()
                 expr_start = False
                 continue
-            if char == "/" and expr_start and self.peek(1) not in " \t\r\n":
+            if char == "/" and expr_start and self.peek(1) not in " \t\r\n)":
                 if self.scan_basic_regex():
                     expr_start = False
                     continue
@@ -361,16 +367,22 @@ class SwiftScanner:
         self.mark_code()
         return True
 
+    def slash_is_escaped(self) -> bool:
+        return self.i > 0 and self.text[self.i - 1] == "\\"
+
     def basic_regex_end(self) -> int | None:
         index = self.i + 1
-        if index >= self.n or self.text[index] in " \t\r\n":
+        if index >= self.n or self.text[index] in " \t\r\n)":
             return None
-        while index < self.n:
+        while index < self.n and self.text[index] not in "\n\r":
             char = self.text[index]
             if char == "\\":
                 index += 2
                 continue
             if char == "/":
+                nxt = self.text[index + 1] if index + 1 < self.n else ""
+                if nxt in "/*":
+                    return None
                 return index + 1
             index += 1
         return None
@@ -495,6 +507,7 @@ class ShellScanner:
     def scan_code(self, stop_chars: set[str]) -> None:
         last = "\n"
         pending: list[tuple[str, bool]] = []
+        paren_depth = 0
         while self.i < self.n:
             char = self.peek()
             if char in stop_chars and not (char == "\n" and pending):
@@ -542,7 +555,7 @@ class ShellScanner:
                 self.scan_code(stop_chars={")"})
                 last = ")"
                 continue
-            if char == "<" and self.peek(1) == "<":
+            if char == "<" and self.peek(1) == "<" and paren_depth == 0:
                 heredoc = self.scan_heredoc_opener()
                 self.seen_code = True
                 if heredoc is not None:
@@ -551,6 +564,10 @@ class ShellScanner:
                     continue
                 last = "<"
                 continue
+            if char == "(":
+                paren_depth += 1
+            elif char == ")" and paren_depth:
+                paren_depth -= 1
             self.bump()
             if char not in " \t\r\n":
                 self.seen_code = True
@@ -564,16 +581,27 @@ class ShellScanner:
         if self.peek() == "<":
             self.bump()
             return None
+        if self.peek() == "=":
+            self.bump()
+            return None
         strip_tabs = False
         if self.peek() == "-":
             strip_tabs = True
             self.bump()
         while self.peek() in " \t":
             self.bump()
+        quoted = self.peek() in "'\""
         delimiter = self.read_heredoc_word()
         if not delimiter:
             return None
+        if not quoted and not self.heredoc_name(delimiter):
+            return None
         return delimiter, strip_tabs
+
+    def heredoc_name(self, word: str) -> bool:
+        if not (word[0].isalpha() or word[0] == "_"):
+            return False
+        return all(char.isalnum() or char == "_" for char in word)
 
     def read_heredoc_word(self) -> str:
         chars: list[str] = []
