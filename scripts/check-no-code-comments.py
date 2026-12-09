@@ -507,7 +507,7 @@ class ShellScanner:
     def scan_code(self, stop_chars: set[str]) -> None:
         last = "\n"
         pending: list[tuple[str, bool]] = []
-        paren_depth = 0
+        arith_depth = 0
         while self.i < self.n:
             char = self.peek()
             if char in stop_chars and not (char == "\n" and pending):
@@ -548,6 +548,14 @@ class ShellScanner:
                 self.seen_code = True
                 last = "`"
                 continue
+            if char == "$" and self.peek(1) == "(" and self.peek(2) == "(":
+                self.bump()
+                self.bump()
+                self.bump()
+                arith_depth += 1
+                self.seen_code = True
+                last = "("
+                continue
             if char == "$" and self.peek(1) == "(":
                 self.bump()
                 self.bump()
@@ -555,7 +563,21 @@ class ShellScanner:
                 self.scan_code(stop_chars={")"})
                 last = ")"
                 continue
-            if char == "<" and self.peek(1) == "<" and paren_depth == 0:
+            if char == "(" and self.peek(1) == "(":
+                self.bump()
+                self.bump()
+                arith_depth += 1
+                self.seen_code = True
+                last = "("
+                continue
+            if char == ")" and self.peek(1) == ")" and arith_depth:
+                self.bump()
+                self.bump()
+                arith_depth -= 1
+                self.seen_code = True
+                last = ")"
+                continue
+            if char == "<" and self.peek(1) == "<" and arith_depth == 0:
                 heredoc = self.scan_heredoc_opener()
                 self.seen_code = True
                 if heredoc is not None:
@@ -564,10 +586,6 @@ class ShellScanner:
                     continue
                 last = "<"
                 continue
-            if char == "(":
-                paren_depth += 1
-            elif char == ")" and paren_depth:
-                paren_depth -= 1
             self.bump()
             if char not in " \t\r\n":
                 self.seen_code = True
@@ -581,27 +599,16 @@ class ShellScanner:
         if self.peek() == "<":
             self.bump()
             return None
-        if self.peek() == "=":
-            self.bump()
-            return None
         strip_tabs = False
         if self.peek() == "-":
             strip_tabs = True
             self.bump()
         while self.peek() in " \t":
             self.bump()
-        quoted = self.peek() in "'\""
         delimiter = self.read_heredoc_word()
         if not delimiter:
             return None
-        if not quoted and not self.heredoc_name(delimiter):
-            return None
         return delimiter, strip_tabs
-
-    def heredoc_name(self, word: str) -> bool:
-        if not (word[0].isalpha() or word[0] == "_"):
-            return False
-        return all(char.isalnum() or char == "_" for char in word)
 
     def read_heredoc_word(self) -> str:
         chars: list[str] = []
