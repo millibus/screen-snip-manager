@@ -1,17 +1,14 @@
 #!/usr/bin/env python3
-"""Fail if first-party Swift or shell sources contain explanatory comments.
+"""Fail if first-party Swift, shell, or Python contains explanatory comments.
 
-PR #10 removed restating // comments from Swift and # comments from shell
-scripts. This check stops those comments from coming back.
+SwiftLint custom rules can select SourceKit comment kinds, but SourceKit is
+not available on the Ubuntu comments job and the macOS runner label is
+unsupported. Swift comments come from tree-sitter-swift (comment and
+multiline_comment). Shell comments come from tree-sitter-bash. Python
+comments come from the stdlib tokenize module.
 
-Allowed:
-- Swift documentation comments (///) on their own line. This repo uses them.
-- License headers before the first line of code, when that leading run contains
-  a copyright, SPDX, or license-name marker.
-- Linter and formatter directives (swiftlint, swift-format, shellcheck, noqa).
-- A shell shebang on line 1.
-
-Anything else should be deleted. Express the intent in a name, type, or function.
+Allowed: a shebang, a license header, a linter directive, and a Swift
+documentation comment (///) on its own line. There is no WHY exemption.
 """
 
 from __future__ import annotations
@@ -19,11 +16,17 @@ from __future__ import annotations
 import os
 import re
 import sys
+import tokenize
 from dataclasses import dataclass
+from io import BytesIO
 from pathlib import Path
 
+import tree_sitter_bash
+import tree_sitter_swift
+from tree_sitter import Language, Parser
+
 SOURCE_ROOTS = ("ClipboardManager", "ClipboardManagerTests", "scripts")
-SOURCE_SUFFIXES = {".swift": "swift", ".sh": "shell"}
+SOURCE_SUFFIXES = {".swift": "swift", ".sh": "shell", ".py": "python"}
 SKIP_DIRS = {
     ".build",
     ".git",
@@ -35,6 +38,7 @@ SKIP_DIRS = {
     "third_party",
     "vendor",
 }
+TREE_COMMENT_TYPES = {"comment", "multiline_comment"}
 
 LICENSE_MARKER = re.compile(
     r"SPDX-License-Identifier|\bCopyright\b|\(c\)|©|"
@@ -57,32 +61,13 @@ SHELL_DIRECTIVE = re.compile(
     r"^(?:shellcheck\b|noqa\b|fmt:|type:\s*ignore\b|pylint:|pyright:)",
     re.IGNORECASE,
 )
-SHELL_COMMENT_PREVIOUS = set(" \t\r\n;|&()<>")
-SWIFT_EXPR_KEYWORDS = {
-    "as",
-    "async",
-    "await",
-    "case",
-    "catch",
-    "defer",
-    "else",
-    "for",
-    "guard",
-    "if",
-    "in",
-    "inout",
-    "is",
-    "repeat",
-    "return",
-    "switch",
-    "throw",
-    "try",
-    "where",
-    "while",
-}
+PYTHON_DIRECTIVE = re.compile(
+    r"^(?:noqa\b|type:\s*ignore\b|pylint:|pyright:|fmt:)",
+    re.IGNORECASE,
+)
 
 FAILURE_BANNER = (
-    "explanatory code comments are not allowed in first-party Swift and shell sources.\n"
+    "explanatory code comments are not allowed in first-party Swift, shell, and Python sources.\n"
     "Remove the comment. Express the intent in a name, type, or function instead of restating the code.\n"
     "Allowed: Swift documentation comments (///) on their own line, license headers, "
     "linter directives, and shebangs."
@@ -92,13 +77,19 @@ REMOVE_INSTEAD = (
     "instead of restating it"
 )
 
+PARSERS = {
+    "swift": Parser(Language(tree_sitter_swift.language())),
+    "shell": Parser(Language(tree_sitter_bash.language())),
+}
+
 
 @dataclass
 class Found:
     line: int
-    body: str
-    display: str
-    before_code: bool
+    text: str
+    start: int
+    end: int
+    before_code: bool = False
     is_doc: bool = False
     is_shebang: bool = False
 
@@ -141,17 +132,19 @@ def format_path(path: Path) -> str:
     return path.as_posix()
 
 
-def collapse(prefix: str, body: str) -> str:
-    text = " ".join(f"{prefix}{body}".split())
-    if len(text) > 180:
-        return text[:177] + "..."
-    return text
+def collapse(text: str) -> str:
+    one = " ".join(text.split())
+    if len(one) > 180:
+        return one[:177] + "..."
+    return one
 
 
 def normalized_lines(body: str) -> list[str]:
     lines: list[str] = []
     for raw in body.splitlines() or [body]:
         line = raw.strip()
+        if line.startswith(("//", "#")):
+            line = line.lstrip("/#").strip()
         if line.startswith("*"):
             line = line[1:].strip()
         if line:
@@ -168,13 +161,17 @@ def is_directive(body: str, language: str) -> bool:
     lines = normalized_lines(body)
     if not lines:
         return False
-    pattern = SWIFT_DIRECTIVE if language == "swift" else SHELL_DIRECTIVE
+    pattern = {
+        "swift": SWIFT_DIRECTIVE,
+        "shell": SHELL_DIRECTIVE,
+        "python": PYTHON_DIRECTIVE,
+    }[language]
     return bool(pattern.match(lines[0]))
 
 
 def leading_run_is_license(comments: list[Found]) -> bool:
     leading = [
-        comment.body
+        comment.text
         for comment in comments
         if comment.before_code and not comment.is_doc and not comment.is_shebang
     ]
@@ -183,610 +180,116 @@ def leading_run_is_license(comments: list[Found]) -> bool:
     return bool(LICENSE_MARKER.search("\n".join(leading)))
 
 
-def violations_for(path: Path, text: str, language: str) -> list[Violation]:
-    comments = scan_swift(text) if language == "swift" else scan_shell(text)
+def mark_before_code(source: bytes, comments: list[Found]) -> None:
+    spans = sorted((comment.start, comment.end) for comment in comments)
+    for comment in comments:
+        prefix = bytearray(source[: comment.start])
+        for start, end in spans:
+            if end <= comment.start:
+                prefix[start:end] = b" " * (end - start)
+        comment.before_code = prefix.decode("utf-8", "replace").strip() == ""
+
+
+def line_text(source: bytes, line: int) -> str:
+    lines = source.splitlines()
+    if line < 1 or line > len(lines):
+        return ""
+    return lines[line - 1].decode("utf-8", "replace")
+
+
+def is_swift_doc(source: bytes, line: int, column: int, text: str) -> bool:
+    return line_text(source, line)[:column].strip() == "" and text.lstrip().startswith("///")
+
+
+def tree_comments(language: str, source: bytes) -> list[Found]:
+    tree = PARSERS[language].parse(source)
+    if tree.root_node.has_error:
+        raise ValueError(f"parser reported a syntax error in {language} source")
+    found: list[Found] = []
+
+    def walk(node) -> None:
+        if node.type in TREE_COMMENT_TYPES:
+            text = source[node.start_byte : node.end_byte].decode("utf-8", "replace")
+            line = node.start_point.row + 1
+            column = node.start_point.column
+            item = Found(line=line, text=text, start=node.start_byte, end=node.end_byte)
+            item.is_shebang = line == 1 and text.startswith("#!")
+            if language == "swift":
+                item.is_doc = is_swift_doc(source, line, column, text)
+            found.append(item)
+        for child in node.children:
+            walk(child)
+
+    walk(tree.root_node)
+    mark_before_code(source, found)
+    return found
+
+
+def offset_at(source: bytes, line: int, column: int) -> int:
+    lines = source.splitlines(keepends=True)
+    return sum(len(item) for item in lines[: line - 1]) + column
+
+
+def python_comments(source: bytes) -> list[Found]:
+    found: list[Found] = []
+    try:
+        tokens = tokenize.tokenize(BytesIO(source).readline)
+        for token in tokens:
+            if token.type != tokenize.COMMENT:
+                continue
+            line, column = token.start
+            start = offset_at(source, line, column)
+            encoded = token.string.encode("utf-8")
+            item = Found(
+                line=line,
+                text=token.string,
+                start=start,
+                end=start + len(encoded),
+            )
+            item.is_shebang = line == 1 and token.string.startswith("#!")
+            found.append(item)
+    except tokenize.TokenError as exc:
+        raise ValueError(f"Python tokenizer failed: {exc}") from exc
+    mark_before_code(source, found)
+    return found
+
+
+def comments_in(source: bytes, language: str) -> list[Found]:
+    if language == "python":
+        return python_comments(source)
+    return tree_comments(language, source)
+
+
+def violations_for(path: Path, source: bytes, language: str) -> list[Violation]:
+    comments = comments_in(source, language)
     header_is_license = leading_run_is_license(comments)
-    display_path = format_path(path)
+    display = format_path(path)
     violations: list[Violation] = []
     for comment in comments:
         if comment.is_doc or comment.is_shebang:
             continue
-        if is_directive(comment.body, language) or is_license_text(comment.body):
+        if is_directive(comment.text, language) or is_license_text(comment.text):
             continue
         if comment.before_code and header_is_license:
             continue
-        snippet = comment.display
         violations.append(
             Violation(
-                path=display_path,
+                path=display,
                 line=comment.line,
-                message=f"{REMOVE_INSTEAD}: {snippet}",
+                message=f"{REMOVE_INSTEAD}: {collapse(comment.text)}",
             )
         )
     return violations
 
 
-class SwiftScanner:
-    def __init__(self, text: str) -> None:
-        self.text = text
-        self.n = len(text)
-        self.i = 0
-        self.line = 1
-        self.seen_code = False
-        self.line_has_code = False
-        self.last_word = ""
-        self.found: list[Found] = []
-
-    def peek(self, offset: int = 0) -> str:
-        index = self.i + offset
-        if index >= self.n:
-            return ""
-        return self.text[index]
-
-    def bump(self) -> str:
-        char = self.text[self.i]
-        self.i += 1
-        if char == "\n":
-            self.line += 1
-            self.line_has_code = False
-        return char
-
-    def mark_code(self) -> None:
-        self.seen_code = True
-        self.line_has_code = True
-
-    def scan(self) -> list[Found]:
-        self.scan_code(stop_paren=False, allow_doc=True)
-        return self.found
-
-    def scan_code(self, stop_paren: bool, allow_doc: bool) -> None:
-        depth = 1 if stop_paren else 0
-        expr_start = True
-        while self.i < self.n:
-            char = self.peek()
-            if char in " \t\r":
-                self.bump()
-                continue
-            if char == "\n":
-                self.bump()
-                expr_start = True
-                continue
-            if char == "/" and self.peek(1) in "/*" and self.slash_is_escaped():
-                self.bump()
-                self.mark_code()
-                expr_start = True
-                continue
-            if char == "/" and self.peek(1) == "/":
-                self.scan_line_comment(allow_doc)
-                continue
-            if char == "/" and self.peek(1) == "*":
-                self.scan_block_comment()
-                continue
-            if self.at_string():
-                self.scan_string()
-                expr_start = False
-                continue
-            if self.at_extended_regex():
-                self.scan_extended_regex()
-                expr_start = False
-                continue
-            if char == "/" and expr_start and self.peek(1) not in " \t\r\n)":
-                if self.scan_basic_regex():
-                    expr_start = False
-                    continue
-            if char.isalpha() or char == "_":
-                self.scan_identifier()
-                word = self.last_word
-                expr_start = word in SWIFT_EXPR_KEYWORDS
-                continue
-            if char.isdigit():
-                self.scan_number()
-                expr_start = False
-                continue
-            if char == "(":
-                depth += 1
-                self.bump()
-                self.mark_code()
-                expr_start = True
-                continue
-            if char == ")":
-                if stop_paren and depth == 1:
-                    self.bump()
-                    return
-                if depth > 0:
-                    depth -= 1
-                self.bump()
-                self.mark_code()
-                expr_start = False
-                continue
-            if char == "]":
-                self.bump()
-                self.mark_code()
-                expr_start = False
-                continue
-            if char == ".":
-                self.bump()
-                self.mark_code()
-                expr_start = False
-                continue
-            self.bump()
-            self.mark_code()
-            expr_start = True
-
-    def scan_identifier(self) -> None:
-        start = self.i
-        self.bump()
-        while self.peek().isalnum() or self.peek() == "_":
-            self.bump()
-        self.last_word = self.text[start:self.i]
-        self.mark_code()
-
-    def scan_number(self) -> None:
-        self.bump()
-        while self.peek().isalnum() or self.peek() in "._":
-            if self.peek() == "." and not self.peek(1).isdigit():
-                break
-            self.bump()
-        self.mark_code()
-
-    def at_extended_regex(self) -> bool:
-        index = self.i
-        hashes = 0
-        while index < self.n and self.text[index] == "#":
-            hashes += 1
-            index += 1
-        return hashes > 0 and index < self.n and self.text[index] == "/"
-
-    def scan_extended_regex(self) -> None:
-        hashes = 0
-        while self.peek() == "#":
-            hashes += 1
-            self.bump()
-        self.bump()
-        self.mark_code()
-        closer = "/" + ("#" * hashes)
-        while self.i < self.n:
-            if self.peek() == "\\":
-                self.bump()
-                if self.i < self.n:
-                    self.bump()
-                continue
-            if self.text.startswith(closer, self.i) and self.peek(len(closer)) != "#":
-                for _ in range(len(closer)):
-                    self.bump()
-                self.mark_code()
-                return
-            self.bump()
-
-    def scan_basic_regex(self) -> bool:
-        end = self.basic_regex_end()
-        if end is None:
-            return False
-        while self.i < end:
-            self.bump()
-        self.mark_code()
-        return True
-
-    def slash_is_escaped(self) -> bool:
-        return self.i > 0 and self.text[self.i - 1] == "\\"
-
-    def basic_regex_end(self) -> int | None:
-        index = self.i + 1
-        if index >= self.n or self.text[index] in " \t\r\n)":
-            return None
-        while index < self.n and self.text[index] not in "\n\r":
-            char = self.text[index]
-            if char == "\\":
-                index += 2
-                continue
-            if char == "/":
-                nxt = self.text[index + 1] if index + 1 < self.n else ""
-                if nxt in "/*":
-                    return None
-                return index + 1
-            index += 1
-        return None
-
-    def at_string(self) -> bool:
-        index = self.i
-        while index < self.n and self.text[index] == "#":
-            index += 1
-        return index < self.n and self.text[index] == '"'
-
-    def scan_string(self) -> None:
-        hashes = 0
-        while self.peek() == "#":
-            hashes += 1
-            self.bump()
-        multiline = self.text.startswith('"""', self.i)
-        opener = 3 if multiline else 1
-        for _ in range(opener):
-            self.bump()
-        self.mark_code()
-        closer = ('"""' if multiline else '"') + ("#" * hashes)
-        interpolation = "\\" + ("#" * hashes) + "("
-        while self.i < self.n:
-            if self.text.startswith(interpolation, self.i):
-                for _ in range(len(interpolation)):
-                    self.bump()
-                self.scan_code(stop_paren=True, allow_doc=False)
-                self.mark_code()
-                continue
-            if hashes == 0 and self.peek() == "\\":
-                self.bump()
-                if self.i < self.n:
-                    self.bump()
-                continue
-            if self.text.startswith(closer, self.i):
-                for _ in range(len(closer)):
-                    self.bump()
-                self.mark_code()
-                return
-            self.bump()
-
-    def scan_line_comment(self, allow_doc: bool) -> None:
-        start_line = self.line
-        before_code = not self.seen_code
-        at_line_start = not self.line_has_code
-        self.bump()
-        self.bump()
-        body_start = self.i
-        while self.i < self.n and self.peek() != "\n":
-            self.bump()
-        body = self.text[body_start:self.i]
-        is_doc = allow_doc and at_line_start and body.startswith("/")
-        self.found.append(
-            Found(
-                line=start_line,
-                body=body,
-                display=collapse("//", body),
-                before_code=before_code,
-                is_doc=is_doc,
-            )
-        )
-
-    def scan_block_comment(self) -> None:
-        start_line = self.line
-        before_code = not self.seen_code
-        self.bump()
-        self.bump()
-        body_start = self.i
-        while self.i + 1 < self.n:
-            if self.peek() == "*" and self.peek(1) == "/":
-                body = self.text[body_start:self.i]
-                self.bump()
-                self.bump()
-                self.found.append(
-                    Found(
-                        line=start_line,
-                        body=body,
-                        display=collapse("/*", body + "*/"),
-                        before_code=before_code,
-                    )
-                )
-                return
-            self.bump()
-        body = self.text[body_start:]
-        self.i = self.n
-        self.found.append(
-            Found(
-                line=start_line,
-                body=body,
-                display=collapse("/*", body),
-                before_code=before_code,
-            )
-        )
-
-
-class ShellScanner:
-    def __init__(self, text: str) -> None:
-        self.text = text
-        self.n = len(text)
-        self.i = 0
-        self.line = 1
-        self.seen_code = False
-        self.found: list[Found] = []
-
-    def peek(self, offset: int = 0) -> str:
-        index = self.i + offset
-        if index >= self.n:
-            return ""
-        return self.text[index]
-
-    def bump(self) -> str:
-        char = self.text[self.i]
-        self.i += 1
-        if char == "\n":
-            self.line += 1
-        return char
-
-    def scan(self) -> list[Found]:
-        self.scan_code(stop_chars=set())
-        return self.found
-
-    def scan_code(
-        self,
-        stop_chars: set[str],
-        arith_groups: list[int] | None = None,
-        stop_when_arith_done: bool = False,
-    ) -> None:
-        last = "\n"
-        pending: list[tuple[str, bool]] = []
-        if arith_groups is None:
-            arith_groups = []
-        while self.i < self.n:
-            char = self.peek()
-            if char == ")" and arith_groups:
-                if arith_groups[-1] > 0:
-                    arith_groups[-1] -= 1
-                else:
-                    arith_groups.pop()
-                    self.bump()
-                    if self.peek() == ")":
-                        self.bump()
-                    self.seen_code = True
-                    last = ")"
-                    if stop_when_arith_done and not arith_groups:
-                        return
-                    continue
-                self.bump()
-                self.seen_code = True
-                last = ")"
-                continue
-            if char in stop_chars and not (char == "\n" and pending):
-                self.bump()
-                return
-            if char == "\n":
-                self.bump()
-                if pending:
-                    self.consume_heredocs(pending)
-                    pending.clear()
-                last = "\n"
-                continue
-            if char == "\\" :
-                self.bump()
-                if self.i < self.n:
-                    escaped = self.bump()
-                    if escaped not in " \t\r\n":
-                        self.seen_code = True
-                    last = escaped
-                continue
-            if char == "'":
-                self.scan_single()
-                self.seen_code = True
-                last = "'"
-                continue
-            if char == '"':
-                self.scan_double()
-                self.seen_code = True
-                last = '"'
-                continue
-            if char == "#" and last in SHELL_COMMENT_PREVIOUS:
-                self.scan_comment()
-                last = "\n"
-                continue
-            if char == "`":
-                self.bump()
-                self.seen_code = True
-                self.scan_code(stop_chars={"`"})
-                last = "`"
-                continue
-            if char == "$" and self.peek(1) == "{":
-                self.scan_parameter_expansion()
-                last = "}"
-                continue
-            if char == "$" and self.peek(1) == "(" and self.peek(2) == "(":
-                self.bump()
-                self.bump()
-                self.bump()
-                arith_groups.append(0)
-                self.seen_code = True
-                last = "("
-                continue
-            if char == "$" and self.peek(1) == "(":
-                self.bump()
-                self.bump()
-                self.seen_code = True
-                self.scan_code(stop_chars={")"})
-                last = ")"
-                continue
-            if char == "(" and self.peek(1) == "(" and not arith_groups:
-                self.bump()
-                self.bump()
-                arith_groups.append(0)
-                self.seen_code = True
-                last = "("
-                continue
-            if char == "(" and arith_groups:
-                arith_groups[-1] += 1
-                self.bump()
-                self.seen_code = True
-                last = "("
-                continue
-            if char == "<" and self.peek(1) == "<" and not arith_groups:
-                heredoc = self.scan_heredoc_opener()
-                self.seen_code = True
-                if heredoc is not None:
-                    pending.append(heredoc)
-                    last = "<"
-                    continue
-                last = "<"
-                continue
-            self.bump()
-            if char not in " \t\r\n":
-                self.seen_code = True
-            last = char
-        if pending:
-            self.consume_heredocs(pending)
-
-    def scan_parameter_expansion(self) -> None:
-        self.seen_code = True
-        self.bump()
-        self.bump()
-        depth = 1
-        while self.i < self.n and depth:
-            char = self.peek()
-            if char == "\\":
-                self.bump()
-                if self.i < self.n:
-                    self.bump()
-                continue
-            if char == "'":
-                self.scan_single()
-                continue
-            if char == '"':
-                self.scan_double()
-                continue
-            if char == "$" and self.peek(1) == "{":
-                self.scan_parameter_expansion()
-                continue
-            if char == "$" and self.peek(1) == "(" and self.peek(2) == "(":
-                self.bump()
-                self.bump()
-                self.bump()
-                self.scan_code(stop_chars=set(), arith_groups=[0], stop_when_arith_done=True)
-                continue
-            if char == "$" and self.peek(1) == "(":
-                self.bump()
-                self.bump()
-                self.scan_code(stop_chars={")"})
-                continue
-            if char == "`":
-                self.bump()
-                self.scan_code(stop_chars={"`"})
-                continue
-            if char == "}":
-                depth -= 1
-            self.bump()
-
-    def scan_heredoc_opener(self) -> tuple[str, bool] | None:
-        self.bump()
-        self.bump()
-        if self.peek() == "<":
-            self.bump()
-            return None
-        strip_tabs = False
-        if self.peek() == "-":
-            strip_tabs = True
-            self.bump()
-        while self.peek() in " \t":
-            self.bump()
-        delimiter = self.read_heredoc_word()
-        if not delimiter:
-            return None
-        return delimiter, strip_tabs
-
-    def read_heredoc_word(self) -> str:
-        chars: list[str] = []
-        if self.peek() in "'\"":
-            quote = self.bump()
-            while self.peek() not in {quote, "\n", ""}:
-                chars.append(self.bump())
-            if self.peek() == quote:
-                self.bump()
-            return "".join(chars)
-        while self.peek() not in " \t\r\n;&|<>()`":
-            char = self.peek()
-            if char == "\\":
-                self.bump()
-                if self.peek() not in {"\n", ""}:
-                    chars.append(self.bump())
-                continue
-            if char in "'\"":
-                quote = self.bump()
-                while self.peek() not in {quote, "\n", ""}:
-                    chars.append(self.bump())
-                if self.peek() == quote:
-                    self.bump()
-                continue
-            chars.append(self.bump())
-        return "".join(chars)
-
-    def consume_heredocs(self, pending: list[tuple[str, bool]]) -> None:
-        for delimiter, strip_tabs in pending:
-            while self.i < self.n:
-                start = self.i
-                while self.peek() not in {"\n", ""}:
-                    self.bump()
-                line = self.text[start:self.i]
-                if self.peek() == "\n":
-                    self.bump()
-                if strip_tabs:
-                    line = line.lstrip("\t")
-                if line == delimiter:
-                    break
-
-    def scan_single(self) -> None:
-        self.bump()
-        while self.i < self.n and self.peek() != "'":
-            self.bump()
-        if self.i < self.n:
-            self.bump()
-
-    def scan_double(self) -> None:
-        self.seen_code = True
-        self.bump()
-        while self.i < self.n:
-            char = self.peek()
-            if char == "\\":
-                self.bump()
-                if self.i < self.n:
-                    self.bump()
-                continue
-            if char == '"':
-                self.bump()
-                return
-            if char == "$" and self.i + 1 < self.n and self.text[self.i + 1] == "(":
-                self.bump()
-                self.bump()
-                self.scan_code(stop_chars={")"})
-                continue
-            if char == "`":
-                self.bump()
-                self.scan_code(stop_chars={"`"})
-                continue
-            self.bump()
-
-    def scan_comment(self) -> None:
-        start_line = self.line
-        before_code = not self.seen_code
-        hash_index = self.i
-        self.bump()
-        body_start = self.i
-        while self.i < self.n and self.peek() != "\n":
-            self.bump()
-        body = self.text[body_start:self.i]
-        is_shebang = (
-            start_line == 1
-            and hash_index == 0
-            and body.startswith("!")
-            and before_code
-        )
-        self.found.append(
-            Found(
-                line=start_line,
-                body=body,
-                display=collapse("#", body),
-                before_code=before_code,
-                is_shebang=is_shebang,
-            )
-        )
-
-
-def scan_swift(text: str) -> list[Found]:
-    return SwiftScanner(text).scan()
-
-
-def scan_shell(text: str) -> list[Found]:
-    return ShellScanner(text).scan()
-
-
 def check_file(path: Path) -> list[Violation]:
     language = SOURCE_SUFFIXES.get(path.suffix)
     if language is None:
-        raise ValueError(f"{path}: expected a .swift or .sh file")
-    text = path.read_text(encoding="utf-8")
-    return violations_for(path, text, language)
+        raise ValueError(f"{path}: expected a .swift, .sh, or .py file")
+    try:
+        return violations_for(path, path.read_bytes(), language)
+    except ValueError as exc:
+        raise ValueError(f"{format_path(path)}: {exc}") from exc
 
 
 def emit(violations: list[Violation]) -> int:
@@ -798,7 +301,11 @@ def emit(violations: list[Violation]) -> int:
     for violation in violations:
         print(f"{violation.path}:{violation.line}: {violation.message}")
         if os.environ.get("GITHUB_ACTIONS") == "true":
-            detail = violation.message.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+            detail = (
+                violation.message.replace("%", "%25")
+                .replace("\r", "%0D")
+                .replace("\n", "%0A")
+            )
             print(f"::error file={violation.path},line={violation.line}::{detail}")
     return 1
 
@@ -811,19 +318,20 @@ def main(argv: list[str]) -> int:
             file=sys.stderr,
         )
         return 0
-    if argv:
-        paths = [Path(arg) for arg in argv]
-    else:
-        paths = iter_repo_sources(repo_root())
+    paths = [Path(arg) for arg in argv] if argv else iter_repo_sources(repo_root())
     violations: list[Violation] = []
     for path in paths:
         if not path.is_file():
             print(f"{path}: not a file", file=sys.stderr)
             return 2
         if path.suffix not in SOURCE_SUFFIXES:
-            print(f"{path}: expected a .swift or .sh file", file=sys.stderr)
+            print(f"{path}: expected a .swift, .sh, or .py file", file=sys.stderr)
             return 2
-        violations.extend(check_file(path))
+        try:
+            violations.extend(check_file(path))
+        except ValueError as exc:
+            print(exc, file=sys.stderr)
+            return 2
     return emit(violations)
 
 

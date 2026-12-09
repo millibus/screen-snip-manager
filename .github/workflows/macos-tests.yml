@@ -37,5 +37,11 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
+      - name: Install comment parsers
+        run: python3 -m pip install -r scripts/requirements-comments.txt
+
       - name: Reject explanatory code comments
         run: python3 scripts/check-no-code-comments.py
+
+      - name: Test comment parsers
+        run: python3 tests/test_check_no_code_comments.py
