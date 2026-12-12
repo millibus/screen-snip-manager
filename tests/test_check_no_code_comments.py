@@ -74,6 +74,18 @@ echo ok
 """
         self.assertEqual(texts(source, "shell"), [])
 
+    def test_license_header_does_not_exempt_later_comment_before_code(self) -> None:
+        source = """// SPDX-License-Identifier: MIT
+
+// Explains the import below.
+import Foundation
+"""
+        found = texts(source, "swift")
+        self.assertEqual(
+            found,
+            [CHECK.REMOVE_INSTEAD + ": // Explains the import below."],
+        )
+
     def test_swift_block_comment_keeps_directive_and_license(self) -> None:
         source = """/* Copyright (c) 2024 Example */
 let value = 1

@@ -25,7 +25,7 @@ import tree_sitter_bash
 import tree_sitter_swift
 from tree_sitter import Language, Parser
 
-SOURCE_ROOTS = ("ClipboardManager", "ClipboardManagerTests", "scripts")
+SOURCE_ROOTS = ("ClipboardManager", "ClipboardManagerTests", "scripts", "tests")
 SOURCE_SUFFIXES = {".swift": "swift", ".sh": "shell", ".py": "python"}
 SKIP_DIRS = {
     ".build",
@@ -178,15 +178,21 @@ def is_directive(body: str, language: str) -> bool:
     return all(pattern.match(line) for line in lines)
 
 
-def leading_run_is_license(comments: list[Found]) -> bool:
-    leading = [
-        comment.text
-        for comment in comments
-        if comment.before_code and not comment.is_doc and not comment.is_shebang
-    ]
-    if not leading:
-        return False
-    return bool(LICENSE_MARKER.search("\n".join(leading)))
+def leading_license_ids(comments: list[Found]) -> set[int]:
+    block: list[Found] = []
+    prev_end_line: int | None = None
+    for comment in comments:
+        if comment.is_shebang:
+            continue
+        if not comment.before_code or comment.is_doc:
+            break
+        if prev_end_line is not None and comment.line > prev_end_line + 1:
+            break
+        block.append(comment)
+        prev_end_line = comment.line + comment.text.count("\n")
+    if not block or not LICENSE_MARKER.search("\n".join(c.text for c in block)):
+        return set()
+    return {id(comment) for comment in block}
 
 
 def mark_before_code(source: bytes, comments: list[Found]) -> None:
@@ -271,7 +277,7 @@ def comments_in(source: bytes, language: str) -> list[Found]:
 
 def violations_for(path: Path, source: bytes, language: str) -> list[Violation]:
     comments = comments_in(source, language)
-    header_is_license = leading_run_is_license(comments)
+    license_ids = leading_license_ids(comments)
     display = format_path(path)
     violations: list[Violation] = []
     for comment in comments:
@@ -279,7 +285,7 @@ def violations_for(path: Path, source: bytes, language: str) -> list[Violation]:
             continue
         if is_directive(comment.text, language) or is_license_text(comment.text):
             continue
-        if comment.before_code and header_is_license:
+        if id(comment) in license_ids:
             continue
         violations.append(
             Violation(
@@ -323,7 +329,7 @@ def main(argv: list[str]) -> int:
     if any(arg in {"-h", "--help"} for arg in argv):
         print(
             "usage: check-no-code-comments.py [file ...]\n"
-            "With no files, scan ClipboardManager, ClipboardManagerTests, and scripts.",
+            "With no files, scan ClipboardManager, ClipboardManagerTests, scripts, and tests.",
             file=sys.stderr,
         )
         return 0
