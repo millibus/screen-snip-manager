@@ -103,7 +103,6 @@ final class ClipboardLifecycleTests: XCTestCase {
         wait(for: [purged], timeout: 9)
     }
 
-    // fetchImageData can see expired rows, unlike the history queries.
     private func insertSensitiveFixture(hash: String, expiresAt: Date) throws -> Int64 {
         store.insertEntry(contentType: .image, textContent: "Image", imageData: Data([0x01]), hash: hash,
                           expiresAt: Date().addingTimeInterval(60), isSensitive: true)

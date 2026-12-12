@@ -45,7 +45,6 @@ final class PasteboardWatcher {
         let string = pasteboard.string(forType: .string)
         let pngData = pasteboard.data(forType: .png)
         let tiffData = pasteboard.data(forType: .tiff)
-        // Discard the snapshot if a new copy arrived while reading its types or data.
         guard pasteboard.changeCount == current else { return }
 
         workQueue.async { [weak self] in
