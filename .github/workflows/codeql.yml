@@ -60,10 +60,15 @@ jobs:
       - name: Resolve Swift packages
         if: matrix.language == 'swift'
         run: |
+          defaults write com.apple.dt.Xcode IDEPackageSupportDisableManifestSandbox -bool YES
+          defaults write com.apple.dt.Xcode IDEPackageSupportDisablePluginExecutionSandbox -bool YES
           arch -arm64 xcodebuild -resolvePackageDependencies \
             -project "ClipboardManager.xcodeproj" \
             -scheme "ClipboardManager" \
-            -clonedSourcePackagesDirPath "$PWD/.spm-cache"
+            -clonedSourcePackagesDirPath "$PWD/.spm-cache" \
+            -onlyUsePackageVersionsFromResolvedFile \
+            -IDEPackageSupportDisableManifestSandbox=1 \
+            -IDEPackageSupportDisablePluginExecutionSandbox=1
 
       - name: Initialize CodeQL
         uses: github/codeql-action/init@v4
@@ -73,6 +78,8 @@ jobs:
 
       - name: Build
         if: matrix.language == 'swift'
+        env:
+          CODEQL_TRACER_RELOCATION_EXCLUDE: '.*/git'
         run: |
           xcodebuild build \
             -project "ClipboardManager.xcodeproj" \
@@ -80,6 +87,11 @@ jobs:
             -destination "platform=macOS" \
             -clonedSourcePackagesDirPath "$PWD/.spm-cache" \
             -disableAutomaticPackageResolution \
+            -skipPackageUpdates \
+            -onlyUsePackageVersionsFromResolvedFile \
+            -skipPackagePluginValidation \
+            -IDEPackageSupportDisableManifestSandbox=1 \
+            -IDEPackageSupportDisablePluginExecutionSandbox=1 \
             CODE_SIGNING_ALLOWED=NO \
             CODE_SIGNING_REQUIRED=NO \
             COMPILER_INDEX_STORE_ENABLE=NO
