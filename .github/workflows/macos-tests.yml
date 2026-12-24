@@ -9,9 +9,14 @@ on:
       - main
   pull_request:
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   test:
     runs-on: macos-latest
+    timeout-minutes: 20
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -21,18 +26,38 @@ jobs:
         with:
           xcode-version: latest-stable
 
+      - name: Cache Swift packages
+        uses: actions/cache@v4
+        with:
+          path: .spm-cache
+          key: spm-${{ runner.os }}-${{ hashFiles('ClipboardManager.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved') }}
+          restore-keys: |
+            spm-${{ runner.os }}-
+
+      - name: Resolve Swift packages
+        run: |
+          xcodebuild -resolvePackageDependencies \
+            -project "ClipboardManager.xcodeproj" \
+            -scheme "ClipboardManager" \
+            -clonedSourcePackagesDirPath "$PWD/.spm-cache"
+
       - name: Build and test
         run: |
           xcodebuild test \
             -project "ClipboardManager.xcodeproj" \
             -scheme "ClipboardManager" \
-            -destination "platform=macOS" \
+            -destination "platform=macOS,arch=arm64" \
+            -clonedSourcePackagesDirPath "$PWD/.spm-cache" \
+            -disableAutomaticPackageResolution \
             CODE_SIGNING_ALLOWED=NO \
-            CODE_SIGNING_REQUIRED=NO
+            CODE_SIGNING_REQUIRED=NO \
+            ARCHS=arm64 \
+            ONLY_ACTIVE_ARCH=YES
 
   comments:
     name: No explanatory comments
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - name: Checkout
         uses: actions/checkout@v4
