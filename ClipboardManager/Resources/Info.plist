@@ -35,7 +35,7 @@
 	<key>LSUIElement</key>
 	<true/>
 	<key>NSHumanReadableCopyright</key>
-	<string>Copyright © 2026. MIT License.</string>
+	<string>Copyright © 2026. MIT + No Claude (see LICENSE).</string>
 	<key>NSPrincipalClass</key>
 	<string>NSApplication</string>
 </dict>

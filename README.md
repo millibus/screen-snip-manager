@@ -143,4 +143,4 @@ For remaining steps before a 1.0 launch (screenshots, tag/release, optional CI),
 
 ## License
 
-MIT License. See [LICENSE](LICENSE).
+[MIT + No Claude (see LICENSE)](LICENSE).
